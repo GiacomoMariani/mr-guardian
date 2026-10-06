@@ -1429,3 +1429,105 @@ def fake_triggered_review(
 ) -> FakeTriggeredReview:
     assert merge_request.target_branch == "main"
     return FakeTriggeredReview()
+
+
+def sync_bundle() -> dict[str, Any]:
+    return {
+        "reviews": [{**review_run_payload(), "mr_id": "900-1"}],
+        "weekly": [weekly_review_payload()],
+        "developer_reviews": [developer_review_payload()],
+        "eta": [{"message": "Sync ETA.", "target_date": "2026-07-18"}],
+    }
+
+
+def test_api_returns_sync_schema() -> None:
+    response = client().get("/admin/sync/schema")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["title"] == "HistorySyncRequest"
+    assert "reviews" in body["properties"]
+
+
+def test_api_sync_inserts_then_is_idempotent(monkeypatch, tmp_path) -> None:
+    database_path = tmp_path / "history.sqlite"
+    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(database_path))
+    monkeypatch.setenv("MR_GUARDIAN_ADMIN_TOKEN", "")
+
+    bundle = sync_bundle()
+
+    first = client().post("/admin/sync", json=bundle)
+    assert first.status_code == 200
+    body = first.json()
+    assert body["status"] == "synced"
+    assert body["reviews"] == {"inserted": 1, "updated": 0, "skipped": 0}
+    assert body["weekly"] == {"inserted": 1, "updated": 0, "skipped": 0}
+    assert body["developer_reviews"] == {"inserted": 1, "updated": 0, "skipped": 0}
+    assert body["eta"] == {"inserted": 1, "updated": 0, "skipped": 0}
+
+    # Re-running the identical bundle must NOT duplicate (the regression for the bug).
+    second = client().post("/admin/sync", json=bundle)
+    assert second.status_code == 200
+    body2 = second.json()
+    assert body2["reviews"] == {"inserted": 0, "updated": 1, "skipped": 0}
+    assert body2["weekly"] == {"inserted": 0, "updated": 1, "skipped": 0}
+    assert body2["developer_reviews"] == {"inserted": 0, "updated": 1, "skipped": 0}
+    assert body2["eta"] == {"inserted": 0, "updated": 0, "skipped": 1}
+
+    store = ReviewHistoryStore(database_path)
+    try:
+        assert len(store.recent_review_runs(limit=100)) == 1
+        assert len(store.recent_weekly_llm_reviews(limit=100)) == 1
+        assert len(store.recent_developer_llm_reviews(limit=100)) == 1
+        assert len(store.recent_eta_notes(limit=100)) == 1
+    finally:
+        store.close()
+
+
+def test_api_sync_updates_changed_row_in_place(monkeypatch, tmp_path) -> None:
+    database_path = tmp_path / "history.sqlite"
+    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(database_path))
+    monkeypatch.setenv("MR_GUARDIAN_ADMIN_TOKEN", "")
+
+    client().post("/admin/sync", json={"weekly": [weekly_review_payload()]})
+
+    changed = weekly_review_payload()
+    changed["score"] = 51
+    changed["result"] = "at_risk"
+    response = client().post("/admin/sync", json={"weekly": [changed]})
+
+    assert response.status_code == 200
+    assert response.json()["weekly"] == {"inserted": 0, "updated": 1, "skipped": 0}
+
+    store = ReviewHistoryStore(database_path)
+    try:
+        weekly = store.recent_weekly_llm_reviews(limit=100)
+        assert len(weekly) == 1
+        assert weekly[0].score == 51
+        assert weekly[0].result == "at_risk"
+    finally:
+        store.close()
+
+
+def test_api_sync_admin_token_is_enforced(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(tmp_path / "history.sqlite"))
+    monkeypatch.setenv("MR_GUARDIAN_ADMIN_TOKEN", "expected-token")
+
+    response = client().post(
+        "/admin/sync",
+        headers={"x-mr-guardian-admin-token": "wrong-token"},
+        json={"reviews": []},
+    )
+
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Invalid MR Guardian admin token."}
+
+
+def test_api_sync_rejects_non_object_payload(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(tmp_path / "history.sqlite"))
+    monkeypatch.setenv("MR_GUARDIAN_ADMIN_TOKEN", "")
+
+    response = client().post("/admin/sync", json=[])
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Expected JSON object payload."}

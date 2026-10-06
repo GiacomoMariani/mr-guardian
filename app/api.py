@@ -25,6 +25,11 @@ from mr_guardian.core.developer_review import (
 from mr_guardian.core.gitlab_reviews import review_gitlab_merge_request
 from mr_guardian.core.gitlab_webhooks import process_gitlab_webhook
 from mr_guardian.core.history_reset import reset_all_history
+from mr_guardian.core.history_sync import (
+    HistorySyncRequest,
+    history_sync_request_schema,
+    sync_history_bundle,
+)
 from mr_guardian.core.manual_review import (
     ManualReviewError,
     ManualReviewPayload,
@@ -716,6 +721,41 @@ async def reset_all_data(
         )
 
     return reset_all_history(database_path=settings.history_db_path).model_dump()
+
+
+@app.get("/admin/sync/schema")
+async def sync_history_schema() -> dict[str, Any]:
+    """Return the history sync bundle JSON schema."""
+    return history_sync_request_schema()
+
+
+@app.post("/admin/sync")
+async def sync_history(
+    request: Request,
+    x_mr_guardian_admin_token: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """Idempotently upsert a full history bundle (admin only).
+
+    Each entity is matched by its natural key — review ``(ticket_key, mr_id)``, weekly
+    ``(week_start, week_end)``, developer ``(developer_id, period_start, period_end)``, ETA
+    ``(message, target_date)`` — and inserted or replaced, so re-running the same bundle
+    never duplicates rows. Powers the incremental ``add`` loader path (unlike the
+    append-only ``/reviews/import`` + ``/*/manual`` endpoints).
+    """
+    settings = get_settings()
+    _verify_admin_token(settings, x_mr_guardian_admin_token)
+
+    raw_payload = await _read_json_object(request)
+    try:
+        payload = HistorySyncRequest.model_validate(raw_payload)
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid history sync bundle: {exc}",
+        ) from exc
+
+    result = sync_history_bundle(payload, database_path=settings.history_db_path)
+    return result.model_dump()
 
 
 @app.post("/webhooks/gitlab", status_code=202)

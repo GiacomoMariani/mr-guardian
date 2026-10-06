@@ -613,6 +613,28 @@ class ReviewHistoryStore:
         self._connection.commit()
         return cursor.rowcount > 0
 
+    def find_review_run_id(self, ticket_key: str | None, mr_id: str | None) -> int | None:
+        """Return the review_id for this (ticket_key, mr_id), or None.
+
+        Keyed on the MR attempt id (unique per attempt) guarded by ticket_key. Returns
+        None when mr_id is absent — such rows have no stable natural key, so the sync
+        endpoint treats them as insert-only.
+        """
+        if mr_id is None:
+            return None
+        self.initialize_schema()
+        row = self._connection.execute(
+            """
+            SELECT review_id
+            FROM review_runs
+            WHERE mr_id = ? AND ticket_key IS ?
+            ORDER BY review_id DESC
+            LIMIT 1
+            """,
+            (mr_id, ticket_key),
+        ).fetchone()
+        return int(row[0]) if row is not None else None
+
     def get_eta_note(self) -> DashboardEtaNote | None:
         """Return the most recent dashboard ETA note, if one has been stored."""
         self.initialize_schema()
@@ -641,6 +663,23 @@ class ReviewHistoryStore:
             (limit,),
         ).fetchall()
         return [_eta_note_from_row(row) for row in rows]
+
+    def eta_note_exists(self, message: str, target_date: date | None) -> bool:
+        """Return whether an ETA note with this (message, target_date) already exists."""
+        self.initialize_schema()
+        row = self._connection.execute(
+            """
+            SELECT 1
+            FROM dashboard_eta_notes
+            WHERE message = ? AND target_date IS ?
+            LIMIT 1
+            """,
+            (
+                message.strip(),
+                target_date.isoformat() if target_date is not None else None,
+            ),
+        ).fetchone()
+        return row is not None
 
     def set_eta_note(
         self,
@@ -808,6 +847,31 @@ class ReviewHistoryStore:
             raise RuntimeError(msg)
         return record
 
+    def find_weekly_review_id(self, week_start: date, week_end: date) -> int | None:
+        """Return the weekly_review_id for this (week_start, week_end), or None."""
+        self.initialize_schema()
+        row = self._connection.execute(
+            """
+            SELECT weekly_review_id
+            FROM weekly_llm_reviews
+            WHERE week_start = ? AND week_end = ?
+            ORDER BY weekly_review_id DESC
+            LIMIT 1
+            """,
+            (week_start.isoformat(), week_end.isoformat()),
+        ).fetchone()
+        return int(row[0]) if row is not None else None
+
+    def delete_weekly_llm_review(self, weekly_review_id: int) -> bool:
+        """Delete one weekly LLM review and return whether a row was removed."""
+        self.initialize_schema()
+        cursor = self._connection.execute(
+            "DELETE FROM weekly_llm_reviews WHERE weekly_review_id = ?",
+            (weekly_review_id,),
+        )
+        self._connection.commit()
+        return cursor.rowcount > 0
+
     def store_developer_llm_review(
         self,
         review: DeveloperLlmReviewCreate,
@@ -957,6 +1021,33 @@ class ReviewHistoryStore:
             msg = f"Stored developer LLM review {developer_review_id} could not be read."
             raise RuntimeError(msg)
         return record
+
+    def find_developer_review_id(
+        self, developer_id: str, period_start: date, period_end: date
+    ) -> int | None:
+        """Return the developer_review_id for this (developer, period), or None."""
+        self.initialize_schema()
+        row = self._connection.execute(
+            """
+            SELECT developer_review_id
+            FROM developer_llm_reviews
+            WHERE developer_id = ? AND period_start = ? AND period_end = ?
+            ORDER BY developer_review_id DESC
+            LIMIT 1
+            """,
+            (developer_id, period_start.isoformat(), period_end.isoformat()),
+        ).fetchone()
+        return int(row[0]) if row is not None else None
+
+    def delete_developer_llm_review(self, developer_review_id: int) -> bool:
+        """Delete one developer LLM review and return whether a row was removed."""
+        self.initialize_schema()
+        cursor = self._connection.execute(
+            "DELETE FROM developer_llm_reviews WHERE developer_review_id = ?",
+            (developer_review_id,),
+        )
+        self._connection.commit()
+        return cursor.rowcount > 0
 
     def set_review_finality(
         self,

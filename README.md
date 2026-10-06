@@ -14,6 +14,8 @@ Developers spend less time on routine checks and more attention where human judg
 
 **LLM analysis requires an API key.**
 
+Created by [Jack Mariani](https://portfolio.wayrex.dev/). [Read about my work on MR Guardian](https://portfolio.wayrex.dev/work/mr-guardian/).
+
 ## MR Review Layout
 
 MR Guardian generates a clear review report for every MR, showing each triggered rule alongside its severity.   
