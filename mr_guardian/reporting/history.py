@@ -1,5 +1,7 @@
 """Review history rendering."""
 
+from collections.abc import Mapping
+
 from mr_guardian.models.history import ReviewRunRecord, TriggeredRuleStat
 
 
@@ -59,9 +61,11 @@ def render_review_history(
     return "\n".join(lines)
 
 
-def render_clear_history_result(removed_run_count: int) -> str:
-    """Render the result of clearing review history."""
-    return f"Removed {removed_run_count} review run(s)."
+def render_reset_result(removed: Mapping[str, int]) -> str:
+    """Say how many records of each kind were deleted."""
+    return "Removed: " + ", ".join(
+        f"{kind.replace('_', ' ')} {count}" for kind, count in removed.items()
+    )
 
 
 def _render_table(headers: list[str], rows: list[list[str]]) -> list[str]:

@@ -1,9 +1,11 @@
+import re
+
 from mr_guardian.reporting.design_system import (
     css_variable_block,
     design_system_css,
     palette_for_theme,
-    render_data_table,
 )
+from tests.paths import PROJECT_ROOT
 
 
 def test_design_system_css_uses_standalone_tokens_and_local_fonts() -> None:
@@ -28,26 +30,11 @@ def test_design_system_css_supports_dark_theme() -> None:
     assert "--mg-sans: 'Hanken Grotesk'" in css
 
 
-def test_render_data_table_escapes_user_controlled_values() -> None:
-    html = render_data_table(
-        ["Developer", "Finding"],
-        [["<script>bad()</script>", "MR-META-001"]],
-        active_row_index=0,
-    )
+def test_every_variable_of_the_style_sheets_is_defined() -> None:
+    folders = ("mr_guardian/reporting/assets", "app/assets")
+    sheets = [sheet for folder in folders for sheet in (PROJECT_ROOT / folder).glob("*.css")]
+    css = "\n".join(sheet.read_text(encoding="utf-8") for sheet in sheets)
+    css += css_variable_block("dark")
 
-    assert '<table class="mg-data-table">' in html
-    assert 'data-active="true"' in html
-    assert "<script>bad()</script>" not in html
-    assert "&lt;script&gt;bad()&lt;/script&gt;" in html
-
-
-def test_render_data_table_empty_state_is_escaped() -> None:
-    html = render_data_table(
-        ["Rule"],
-        [],
-        empty_message="<b>No rules</b>",
-    )
-
-    assert '<div class="mg-empty-state">' in html
-    assert "<b>No rules</b>" not in html
-    assert "&lt;b&gt;No rules&lt;/b&gt;" in html
+    assert len(sheets) == 3
+    assert set(re.findall(r"var\(--([\w-]+)", css)) <= set(re.findall(r"--([\w-]+)\s*:", css))

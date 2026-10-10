@@ -12,6 +12,7 @@ def test_store_review_result_extracts_ticket_key_from_title_only(tmp_path: Path)
         policy_directory=tmp_path,
         policy_results=[],
         developer_id="Test User",
+        ticket_key="TK-234",
         review_input=ReviewInput(
             base_ref="main",
             title="TK-234 Add validation",
@@ -29,7 +30,6 @@ def test_store_review_result_extracts_ticket_key_from_title_only(tmp_path: Path)
         result,
         report="## MR Guardian Review\n",
         database_path=tmp_path / "history.sqlite",
-        review_scope="local-all-policies",
     )
 
     assert record.ticket_key == "TK-234"
@@ -60,7 +60,6 @@ def test_store_review_result_does_not_extract_ticket_from_branch_or_description(
         result,
         report="## MR Guardian Review\n",
         database_path=tmp_path / "history.sqlite",
-        review_scope="local-all-policies",
     )
 
     assert record.ticket_key is None

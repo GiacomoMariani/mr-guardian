@@ -1,11 +1,12 @@
 import sqlite3
-from datetime import date, datetime, timedelta, timezone
+from contextlib import closing
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from mr_guardian.models.developer_review import DeveloperLlmReviewCreate
-from mr_guardian.models.history import ReviewPolicySummary, ReviewRunCreate
+from mr_guardian.models.history import ReviewPolicySummary, ReviewRunCreate, WeeklyCost
 from mr_guardian.models.review import (
     Finding,
     FindingCounts,
@@ -15,7 +16,8 @@ from mr_guardian.models.review import (
     ReviewEvaluation,
 )
 from mr_guardian.models.weekly_review import WeeklyLlmReviewCreate
-from mr_guardian.storage import ReviewHistoryStore
+from mr_guardian.storage import ReviewHistoryStore, ReviewNotFoundError
+from tests.factories import make_developer_review, make_weekly
 
 
 def make_review_run(
@@ -78,7 +80,7 @@ def make_review_run(
 
 
 def table_names(database_path: Path) -> set[str]:
-    with sqlite3.connect(database_path) as connection:
+    with closing(sqlite3.connect(database_path)) as connection, connection:
         rows = connection.execute(
             """
             SELECT name
@@ -126,7 +128,7 @@ def test_stores_and_reads_weekly_llm_reviews(tmp_path: Path) -> None:
         WeeklyLlmReviewCreate(
             week_start=date(2026, 5, 25),
             week_end=date(2026, 5, 31),
-            created_at=datetime(2026, 5, 31, 18, tzinfo=timezone.utc),
+            created_at=datetime(2026, 5, 31, 18, tzinfo=UTC),
             result="needs_attention",
             score=67,
             summary="Older weekly review.",
@@ -153,7 +155,7 @@ def test_stores_and_reads_weekly_llm_reviews(tmp_path: Path) -> None:
         WeeklyLlmReviewCreate(
             week_start=date(2026, 6, 1),
             week_end=date(2026, 6, 7),
-            created_at=datetime(2026, 6, 7, 18, tzinfo=timezone.utc),
+            created_at=datetime(2026, 6, 7, 18, tzinfo=UTC),
             result="on_track",
             score=84,
             summary="Latest weekly review.",
@@ -243,7 +245,7 @@ def test_stores_review_run(tmp_path: Path) -> None:
 
 def test_migrates_existing_history_database(tmp_path: Path) -> None:
     database_path = tmp_path / "history.sqlite"
-    with sqlite3.connect(database_path) as connection:
+    with closing(sqlite3.connect(database_path)) as connection, connection:
         connection.executescript(
             """
             CREATE TABLE review_runs (
@@ -288,7 +290,7 @@ def test_migrates_existing_history_database(tmp_path: Path) -> None:
 
 def test_migrates_existing_rows_with_review_score(tmp_path: Path) -> None:
     database_path = tmp_path / "history.sqlite"
-    with sqlite3.connect(database_path) as connection:
+    with closing(sqlite3.connect(database_path)) as connection, connection:
         connection.executescript(
             """
             CREATE TABLE review_runs (
@@ -521,7 +523,7 @@ def test_setting_review_finality_for_missing_review_raises_key_error(
     store = ReviewHistoryStore(tmp_path / "history.sqlite")
 
     try:
-        with pytest.raises(KeyError, match="Review 999 was not found."):
+        with pytest.raises(ReviewNotFoundError, match=r"Review 999 was not found\."):
             store.set_review_finality(review_id=999, is_final=True)
     finally:
         store.close()
@@ -666,7 +668,7 @@ def test_developer_profile_cost_adds_to_rollup(tmp_path: Path) -> None:
 
 def test_migrates_cost_columns_on_existing_database(tmp_path: Path) -> None:
     database_path = tmp_path / "history.sqlite"
-    with sqlite3.connect(database_path) as connection:
+    with closing(sqlite3.connect(database_path)) as connection, connection:
         connection.executescript(
             """
             CREATE TABLE review_runs (
@@ -891,7 +893,7 @@ def test_stores_evaluation_summaries(tmp_path: Path) -> None:
 
 def test_reads_recent_review_runs(tmp_path: Path) -> None:
     store = ReviewHistoryStore(tmp_path / "history.sqlite")
-    old_timestamp = datetime(2026, 5, 21, tzinfo=timezone.utc)
+    old_timestamp = datetime(2026, 5, 21, tzinfo=UTC)
     new_timestamp = old_timestamp + timedelta(days=1)
 
     store.store_review_run(make_review_run(branch_name="old", timestamp=old_timestamp))
@@ -904,9 +906,47 @@ def test_reads_recent_review_runs(tmp_path: Path) -> None:
     assert recent_runs[0].branch_name == "new"
 
 
+def test_a_commit_by_another_process_never_mixes_two_states_of_a_review(tmp_path: Path) -> None:
+    database_path = tmp_path / "history.sqlite"
+    with ReviewHistoryStore(database_path) as store:
+        stored = store.store_review_run(make_review_run())
+        other = sqlite3.connect(database_path, timeout=0)
+
+        def delete_before_the_child_rows_are_read(statement: str) -> None:
+            if "FROM triggered_rules" in statement:
+                try:
+                    other.execute("DELETE FROM triggered_rules")
+                    other.commit()
+                except sqlite3.OperationalError:
+                    other.rollback()  # the reader still holds its snapshot
+
+        store._connection.set_trace_callback(delete_before_the_child_rows_are_read)
+        assert store.review_run(stored.review_id) == stored
+
+        store._connection.set_trace_callback(None)
+        other.execute("DELETE FROM triggered_rules")
+        other.commit()  # and lets go of it as soon as the read is complete
+        other.close()
+
+
+def test_reads_scores_without_the_full_records(tmp_path: Path) -> None:
+    with ReviewHistoryStore(tmp_path / "history.sqlite") as store:
+        for developer_id, day in (("dan", 3), ("jack", 2), ("dan", 1)):
+            timestamp = datetime(2026, 5, day, tzinfo=UTC)
+            store.store_review_run(make_review_run(developer_id=developer_id, timestamp=timestamp))
+        end_at = datetime(2026, 5, 2, tzinfo=UTC)
+
+        assert [point.developer_id for point in store.review_attempts(end_at=end_at)] == [
+            "dan",
+            "jack",
+        ]
+        (dan,) = store.review_attempts(end_at=end_at, developer_id="dan")
+        assert dan.review_score == store.recent_review_runs(limit=1)[0].review_score
+
+
 def test_reads_review_runs_between_timestamps(tmp_path: Path) -> None:
     store = ReviewHistoryStore(tmp_path / "history.sqlite")
-    start = datetime(2026, 5, 20, tzinfo=timezone.utc)
+    start = datetime(2026, 5, 20, tzinfo=UTC)
     inside = start + timedelta(days=1)
     outside = start - timedelta(days=1)
     store.store_review_run(make_review_run(branch_name="outside", timestamp=outside))
@@ -923,7 +963,7 @@ def test_reads_review_runs_between_timestamps(tmp_path: Path) -> None:
 
 def test_reads_review_runs_for_developer_in_time_window(tmp_path: Path) -> None:
     store = ReviewHistoryStore(tmp_path / "history.sqlite")
-    start = datetime(2026, 5, 20, tzinfo=timezone.utc)
+    start = datetime(2026, 5, 20, tzinfo=UTC)
     inside = start + timedelta(days=1)
     outside = start - timedelta(days=1)
     store.store_review_run(make_review_run(developer_id="Jane Developer", timestamp=outside))
@@ -944,27 +984,6 @@ def test_reads_review_runs_for_developer_in_time_window(tmp_path: Path) -> None:
     store.close()
 
     assert [run.review_id for run in runs] == [expected.review_id]
-
-
-def test_reads_developer_activity_sorted_by_latest_review(tmp_path: Path) -> None:
-    store = ReviewHistoryStore(tmp_path / "history.sqlite")
-    old_timestamp = datetime(2026, 5, 21, tzinfo=timezone.utc)
-    new_timestamp = old_timestamp + timedelta(days=1)
-    store.store_review_run(make_review_run(developer_id="Older Developer", timestamp=old_timestamp))
-    store.store_review_run(
-        make_review_run(developer_id="Recent Developer", timestamp=new_timestamp)
-    )
-
-    activity = store.developer_activity()
-    store.close()
-
-    assert [developer.developer_id for developer in activity] == [
-        "Recent Developer",
-        "Older Developer",
-    ]
-    assert activity[0].last_review_at == new_timestamp
-    assert activity[0].review_request_count == 1
-    assert activity[0].average_score == 95
 
 
 def test_reads_review_run_by_id(tmp_path: Path) -> None:
@@ -1030,7 +1049,7 @@ def test_deletes_one_review_run_and_dependent_rows(tmp_path: Path) -> None:
     assert remaining.review_id == second.review_id
     assert [(stat.rule_id, stat.trigger_count) for stat in stats] == [("CSHARP-DEBUG-001", 1)]
 
-    with sqlite3.connect(database_path) as connection:
+    with closing(sqlite3.connect(database_path)) as connection, connection:
         for table_name in (
             "triggered_rules",
             "review_findings",
@@ -1069,6 +1088,117 @@ def test_reads_most_triggered_rules(tmp_path: Path) -> None:
     assert [(stat.rule_id, stat.trigger_count) for stat in stats] == [
         ("PYTHON-PRINT-001", 2),
         ("CSHARP-DEBUG-001", 1),
+    ]
+
+
+def test_daily_activity_adds_up_the_cost_of_a_day() -> None:
+    metric = LlmRuleMetric(rule_id="L", status="succeeded", provider="p", model="m", duration_ms=1)
+    day = datetime(2026, 5, 21, tzinfo=UTC)
+    with ReviewHistoryStore(":memory:") as store:
+        for days, cost in ((0, None), (1, 0.002), (1, 0.003)):
+            metrics = [metric.model_copy(update={"estimated_cost_usd": cost})]
+            update = {"timestamp": day + timedelta(days=days), "llm_metrics": metrics}
+            plain = {"llm_summary": None, "developer_profile": None}
+            store.store_review_run(make_review_run().model_copy(update=update | plain))
+
+        points = store.daily_activity()
+
+    assert [point.estimated_cost_usd for point in points] == [None, 0.005]
+
+
+def test_a_week_collects_the_cost_of_every_llm_call() -> None:
+    usage = {"provider": "p", "model": "m"}
+    run = make_review_run().model_copy(
+        update={
+            "timestamp": datetime(2026, 10, 11, 23, 59, tzinfo=UTC),  # Sunday, the last minute
+            "llm_metrics": [
+                LlmRuleMetric(
+                    rule_id=rule,
+                    status="succeeded",
+                    provider="p",
+                    model="m",
+                    duration_ms=1,
+                    estimated_cost_usd=0.001,
+                    cache_savings_usd=0.0001,
+                )
+                for rule in ("L1", "L2")
+            ],
+            "llm_summary": LlmReviewSummary(
+                status="succeeded",
+                provider="p",
+                model="m",
+                duration_ms=1,
+                estimated_cost_usd=0.003,
+                cache_savings_usd=0.0002,
+            ),
+            "developer_profile": LlmDeveloperProfile(
+                status="succeeded",
+                provider="p",
+                model="m",
+                duration_ms=1,
+                lookback_days=30,
+                estimated_cost_usd=0.004,
+                cache_savings_usd=0.0003,
+            ),
+        }
+    )
+    monday = run.model_copy(update={"timestamp": datetime(2026, 10, 12, tzinfo=UTC)})
+    weekly = make_weekly(
+        week_start=date(2026, 10, 5),
+        week_end=date(2026, 10, 11),
+        estimated_cost_usd=0.01,
+        cache_savings_usd=0.001,
+        **usage,
+    )
+    developer = make_developer_review(
+        period_start=date(2026, 9, 28),
+        period_end=date(2026, 10, 11),
+        estimated_cost_usd=0.1,
+        cache_savings_usd=0.01,
+        **usage,
+    )
+    with ReviewHistoryStore(":memory:") as store:
+        store.store_review_run(run)
+        store.store_review_run(monday)
+        store.store_weekly_llm_review(weekly)
+        store.store_developer_llm_review(developer)
+
+        first, second = store.weekly_costs()
+
+    assert first == WeeklyCost(
+        week_start=date(2026, 10, 5),
+        merge_requests_usd=0.009,
+        weekly_reviews_usd=0.01,
+        developer_reviews_usd=0.1,
+        cache_savings_usd=0.0117,
+    )
+    assert first.total_usd == 0.119
+    assert (second.week_start, second.total_usd) == (date(2026, 10, 12), 0.009)
+    assert second.weekly_reviews_usd is None
+
+
+def test_a_week_without_a_price_has_no_cost() -> None:
+    plain: dict[str, object] = {"llm_metrics": [], "llm_summary": None, "developer_profile": None}
+    with ReviewHistoryStore(":memory:") as store:
+        store.store_review_run(make_review_run().model_copy(update=plain))
+
+        assert store.weekly_costs() == []
+
+
+def test_daily_activity_covers_the_newest_days() -> None:
+    day = datetime(2026, 5, 21, tzinfo=UTC)
+    blocked = make_review_run().model_copy(update={"blocking_count": 3})
+    with ReviewHistoryStore(":memory:") as store:
+        for days in (0, 1, 1, 2):
+            store.store_review_run(
+                blocked.model_copy(update={"timestamp": day + timedelta(days=days)})
+            )
+
+        points = store.daily_activity(limit=2)
+
+    assert [(point.date, point.blocking_count) for point in points] == [
+        ("2026-05-22", 6),
+        ("2026-05-23", 3),
     ]
 
 
@@ -1237,7 +1367,7 @@ def test_eta_note_keeps_history(tmp_path: Path) -> None:
     assert second.target_date is None
     assert [note.message for note in history] == ["Second ETA.", "First ETA."]
 
-    with sqlite3.connect(database_path) as connection:
+    with closing(sqlite3.connect(database_path)) as connection, connection:
         row = connection.execute("SELECT COUNT(*) FROM dashboard_eta_notes").fetchone()
     assert row is not None
     assert row[0] == 2
@@ -1246,7 +1376,7 @@ def test_eta_note_keeps_history(tmp_path: Path) -> None:
 def test_eta_note_migrates_legacy_singleton(tmp_path: Path) -> None:
     database_path = tmp_path / "history.sqlite"
     # Seed a legacy singleton row, as older deployments stored it.
-    with sqlite3.connect(database_path) as connection:
+    with closing(sqlite3.connect(database_path)) as connection, connection:
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS dashboard_eta_note (
@@ -1278,7 +1408,18 @@ def test_eta_note_rejects_empty_message() -> None:
     store = ReviewHistoryStore(":memory:")
 
     try:
-        with pytest.raises(ValueError, match="ETA note message must not be empty."):
+        with pytest.raises(ValueError, match=r"ETA note message must not be empty\."):
             store.set_eta_note(message="   ")
     finally:
         store.close()
+
+
+def test_storing_a_final_review_leaves_one_final_per_ticket(tmp_path: Path) -> None:
+    with ReviewHistoryStore(tmp_path / "history.sqlite") as store:
+        store.store_review_run(make_review_run(ticket_key="TK-234", is_final=True))
+        store.store_review_run(make_review_run(ticket_key="TK-234"))
+        store.store_review_run(make_review_run(ticket_key="TK-999", is_final=True))
+        store.store_review_run(make_review_run(ticket_key="TK-234", is_final=True))
+        finals = [run.review_id for run in store.recent_review_runs() if run.is_final]
+
+    assert sorted(finals) == [3, 4]

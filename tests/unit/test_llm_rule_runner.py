@@ -1,24 +1,24 @@
-import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
-from mr_guardian.models.policy import PolicyRule
+from mr_guardian.config import Settings
+from mr_guardian.core.llm_setup import build_llm_runners
+from mr_guardian.models.policy import PolicyRule, Severity
 from mr_guardian.models.review_input import ReviewInput
-from mr_guardian.summarizer_ai import DisabledLlmRuleRunner, create_llm_rule_runner
+from mr_guardian.summarizer_ai import DisabledLlmRuleRunner
 from mr_guardian.summarizer_ai.llm_rules import (
-    LlmRuleExecutionError,
+    RULE_OUTPUT,
     LlmRuleOutput,
     LlmRuleOutputFinding,
-    LlmRuleRateLimitError,
     OpenAiLlmRuleRunner,
     findings_from_llm_output,
-    parse_llm_output,
 )
+from mr_guardian.summarizer_ai.structured_output import LlmExecutionError, LlmRateLimitError
+from tests.conftest import FakeOpenAi
 
 
-def make_llm_rule(*, severity: str = "info", max_findings: int = 3) -> PolicyRule:
+def make_llm_rule(*, severity: Severity = "info", max_findings: int = 3) -> PolicyRule:
     return PolicyRule(
         id="PYTHON-DESIGN-LLM-001",
         type="llm",
@@ -34,6 +34,15 @@ def make_llm_rule(*, severity: str = "info", max_findings: int = 3) -> PolicyRul
 
 def make_review_input() -> ReviewInput:
     return ReviewInput(base_ref="main", changed_files=[])
+
+
+def make_runner(*, timeout_seconds: float = 1.0, max_retries: int = 0) -> OpenAiLlmRuleRunner:
+    return OpenAiLlmRuleRunner(
+        api_key="test-key",
+        model="gpt-test",
+        timeout_seconds=timeout_seconds,
+        max_retries=max_retries,
+    )
 
 
 def test_converts_valid_llm_output_into_advisory_findings() -> None:
@@ -61,24 +70,28 @@ def test_converts_valid_llm_output_into_advisory_findings() -> None:
     assert findings[0].line_number == 12
 
 
-def test_llm_output_cannot_create_blocking_findings() -> None:
-    rule = make_llm_rule(severity="warning")
-    output = LlmRuleOutput(
-        findings=[
-            LlmRuleOutputFinding(
-                message="Reported as blocking by model.",
-                severity="blocking",
-                evaluation=None,
-                file_path=None,
-                line_number=None,
-            )
-        ]
+@pytest.mark.parametrize(
+    ("in_the_policy", "from_the_model", "reported"),
+    [
+        ("warning", "blocking", "warning"),
+        ("high", "blocking", "high"),
+        ("info", "high", "info"),
+        ("high", "info", "info"),
+        ("warning", None, "warning"),
+    ],
+)
+def test_a_model_can_lower_the_severity_but_never_raise_it(
+    in_the_policy: Severity, from_the_model: Severity | None, reported: Severity
+) -> None:
+    rule = make_llm_rule(severity=in_the_policy)
+    answer = LlmRuleOutputFinding(
+        message="m", severity=from_the_model, file_path=None, line_number=None
     )
 
-    findings = findings_from_llm_output(rule=rule, output=output)
+    [finding] = findings_from_llm_output(rule=rule, output=LlmRuleOutput(findings=[answer]))
 
-    assert findings[0].severity == "high"
-    assert findings[0].evaluation == "coding"
+    assert finding.severity == reported
+    assert finding.evaluation == "coding"
 
 
 def test_limits_llm_findings_from_output_contract() -> None:
@@ -108,7 +121,7 @@ def test_limits_llm_findings_from_output_contract() -> None:
 
 
 def test_parses_valid_llm_json_output() -> None:
-    output = parse_llm_output(
+    output = RULE_OUTPUT.parse(
         """
         {
           "findings": [
@@ -130,7 +143,7 @@ def test_parses_valid_llm_json_output() -> None:
 
 
 def test_llm_output_evaluation_defaults_to_rule_evaluation_when_omitted() -> None:
-    output = parse_llm_output(
+    output = RULE_OUTPUT.parse(
         """
         {
           "findings": [
@@ -153,7 +166,7 @@ def test_llm_output_evaluation_defaults_to_rule_evaluation_when_omitted() -> Non
 
 def test_rejects_invalid_llm_output_evaluation() -> None:
     with pytest.raises(ValueError, match="Invalid LLM output structure"):
-        parse_llm_output(
+        RULE_OUTPUT.parse(
             """
             {
               "findings": [
@@ -172,204 +185,73 @@ def test_rejects_invalid_llm_output_evaluation() -> None:
 
 def test_rejects_invalid_llm_json_output() -> None:
     with pytest.raises(ValueError, match="Invalid LLM output JSON"):
-        parse_llm_output("{")
+        RULE_OUTPUT.parse("{")
 
 
 def test_rejects_malformed_llm_json_structure() -> None:
     with pytest.raises(ValueError, match="Invalid LLM output structure"):
-        parse_llm_output('{"findings": [{"message": 123}]}')
+        RULE_OUTPUT.parse('{"findings": [{"message": 123}]}')
 
 
 def test_handles_missing_api_configuration_cleanly() -> None:
-    runner = create_llm_rule_runner(
-        provider="openai",
-        openai_api_key="",
-        openai_model="gpt-4.1-mini",
-        openai_timeout_seconds=30.0,
-        openai_max_retries=2,
-    )
+    runners = build_llm_runners(Settings(llm_provider="openai", openai_api_key=""))
 
-    assert isinstance(runner, DisabledLlmRuleRunner)
+    assert isinstance(runners.rules, DisabledLlmRuleRunner)
 
 
-def test_configures_openai_timeout_and_retries(monkeypatch: pytest.MonkeyPatch) -> None:
-    captured: dict[str, object] = {}
+def test_configures_openai_timeout_and_retries(fake_openai: FakeOpenAi) -> None:
+    fake_openai.answers('{"findings": []}')
+    runner = make_runner(timeout_seconds=12.5, max_retries=4)
 
-    class FakeResponses:
-        def create(self, **kwargs: object) -> SimpleNamespace:
-            captured["request"] = kwargs
-            return SimpleNamespace(output_text='{"findings": []}')
+    answer = runner.evaluate(rule=make_llm_rule(), review_input=make_review_input())
 
-    class FakeOpenAI:
-        def __init__(
-            self,
-            *,
-            api_key: str,
-            timeout: float,
-            max_retries: int,
-        ) -> None:
-            captured["api_key"] = api_key
-            captured["timeout"] = timeout
-            captured["max_retries"] = max_retries
-            self.responses = FakeResponses()
-
-    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(OpenAI=FakeOpenAI))
-    runner = OpenAiLlmRuleRunner(
-        api_key="test-key",
-        model="gpt-test",
-        timeout_seconds=12.5,
-        max_retries=4,
-    )
-
-    findings = runner.evaluate(rule=make_llm_rule(), review_input=make_review_input())
-
-    assert findings == []
-    assert captured["api_key"] == "test-key"
-    assert captured["timeout"] == 12.5
-    assert captured["max_retries"] == 4
-    assert isinstance(captured["request"], dict)
-    assert captured["request"]["model"] == "gpt-test"
-    assert "input" in captured["request"]
-    assert "text" in captured["request"]
+    assert answer.output == []
+    assert fake_openai.client_options == {"api_key": "test-key", "timeout": 12.5, "max_retries": 4}
+    (request,) = fake_openai.requests
+    assert request["model"] == "gpt-test"
+    assert request["store"] is False
+    assert {"instructions", "input", "text"} <= request.keys()
 
 
-def test_openai_runner_captures_token_usage(monkeypatch: pytest.MonkeyPatch) -> None:
-    class FakeResponses:
-        def create(self, **kwargs: object) -> SimpleNamespace:
-            return SimpleNamespace(
-                output_text='{"findings": []}',
-                usage=SimpleNamespace(
-                    input_tokens=100,
-                    output_tokens=20,
-                    total_tokens=120,
-                ),
-            )
+def test_openai_runner_captures_token_usage(fake_openai: FakeOpenAi) -> None:
+    fake_openai.answers('{"findings": []}', input_tokens=100, output_tokens=20)
+    runner = make_runner()
 
-    class FakeOpenAI:
-        def __init__(
-            self,
-            *,
-            api_key: str,
-            timeout: float,
-            max_retries: int,
-        ) -> None:
-            self.responses = FakeResponses()
+    answer = runner.evaluate(rule=make_llm_rule(), review_input=make_review_input())
 
-    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(OpenAI=FakeOpenAI))
-    runner = OpenAiLlmRuleRunner(
-        api_key="test-key",
-        model="gpt-test",
-        timeout_seconds=1.0,
-        max_retries=0,
-    )
-
-    runner.evaluate(rule=make_llm_rule(), review_input=make_review_input())
-
-    assert runner.last_token_usage is not None
-    assert runner.last_token_usage.input_tokens == 100
-    assert runner.last_token_usage.output_tokens == 20
-    assert runner.last_token_usage.total_tokens == 120
+    assert answer.usage is not None
+    assert answer.usage.input_tokens == 100
+    assert answer.usage.output_tokens == 20
+    assert answer.usage.total_tokens == 120
 
 
-def test_openai_schema_uses_plain_string_file_paths(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    captured: dict[str, object] = {}
+def test_openai_schema_uses_plain_string_file_paths(fake_openai: FakeOpenAi) -> None:
+    fake_openai.answers('{"findings": []}')
 
-    class FakeResponses:
-        def create(self, **kwargs: object) -> SimpleNamespace:
-            captured["request"] = kwargs
-            return SimpleNamespace(output_text='{"findings": []}')
+    make_runner().evaluate(rule=make_llm_rule(), review_input=make_review_input())
 
-    class FakeOpenAI:
-        def __init__(
-            self,
-            *,
-            api_key: str,
-            timeout: float,
-            max_retries: int,
-        ) -> None:
-            self.responses = FakeResponses()
-
-    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(OpenAI=FakeOpenAI))
-    runner = OpenAiLlmRuleRunner(
-        api_key="test-key",
-        model="gpt-test",
-        timeout_seconds=1.0,
-        max_retries=0,
-    )
-
-    runner.evaluate(rule=make_llm_rule(), review_input=make_review_input())
-
-    assert isinstance(captured["request"], dict)
-    text_config = captured["request"]["text"]
-    assert isinstance(text_config, dict)
-    schema = text_config["format"]["schema"]  # type: ignore[index]
-    finding_schema = schema["$defs"]["LlmRuleOutputFinding"]  # type: ignore[index]
-    file_path_schema = finding_schema["properties"]["file_path"]  # type: ignore[index]
-    assert file_path_schema["anyOf"][0] == {"type": "string"}  # type: ignore[index]
-    assert set(finding_schema["required"]) == {  # type: ignore[index]
+    schema = fake_openai.requests[0]["text"]["format"]["schema"]
+    finding_schema = schema["$defs"]["LlmRuleOutputFinding"]
+    assert finding_schema["properties"]["file_path"]["anyOf"][0] == {"type": "string"}
+    assert set(finding_schema["required"]) == {
         "message",
         "severity",
         "evaluation",
         "file_path",
         "line_number",
     }
-    assert schema["required"] == ["findings"]  # type: ignore[index]
+    assert schema["required"] == ["findings"]
 
 
-def test_openai_runner_reports_rate_limits(monkeypatch: pytest.MonkeyPatch) -> None:
-    class FakeRateLimitError(Exception):
-        status_code = 429
+def test_openai_runner_reports_rate_limits(fake_openai: FakeOpenAi) -> None:
+    fake_openai.fails(429)
 
-    class FakeResponses:
-        def create(self, **kwargs: object) -> SimpleNamespace:
-            raise FakeRateLimitError("too many requests")
-
-    class FakeOpenAI:
-        def __init__(
-            self,
-            *,
-            api_key: str,
-            timeout: float,
-            max_retries: int,
-        ) -> None:
-            self.responses = FakeResponses()
-
-    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(OpenAI=FakeOpenAI))
-    runner = OpenAiLlmRuleRunner(
-        api_key="test-key",
-        model="gpt-test",
-        timeout_seconds=1.0,
-        max_retries=0,
-    )
-
-    with pytest.raises(LlmRuleRateLimitError, match="rate limit"):
-        runner.evaluate(rule=make_llm_rule(), review_input=make_review_input())
+    with pytest.raises(LlmRateLimitError, match="rate limit"):
+        make_runner().evaluate(rule=make_llm_rule(), review_input=make_review_input())
 
 
-def test_openai_runner_reports_malformed_responses(monkeypatch: pytest.MonkeyPatch) -> None:
-    class FakeResponses:
-        def create(self, **kwargs: object) -> SimpleNamespace:
-            return SimpleNamespace(output_text="{")
+def test_openai_runner_reports_malformed_responses(fake_openai: FakeOpenAi) -> None:
+    fake_openai.answers("{")
 
-    class FakeOpenAI:
-        def __init__(
-            self,
-            *,
-            api_key: str,
-            timeout: float,
-            max_retries: int,
-        ) -> None:
-            self.responses = FakeResponses()
-
-    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(OpenAI=FakeOpenAI))
-    runner = OpenAiLlmRuleRunner(
-        api_key="test-key",
-        model="gpt-test",
-        timeout_seconds=1.0,
-        max_retries=0,
-    )
-
-    with pytest.raises(LlmRuleExecutionError, match="Invalid LLM output JSON"):
-        runner.evaluate(rule=make_llm_rule(), review_input=make_review_input())
+    with pytest.raises(LlmExecutionError, match="Invalid LLM output JSON"):
+        make_runner().evaluate(rule=make_llm_rule(), review_input=make_review_input())

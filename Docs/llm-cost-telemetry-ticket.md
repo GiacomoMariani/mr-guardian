@@ -96,7 +96,7 @@ cost.
   `estimate_cost_usd` from the runner's `provider_name`/`model_name` + token usage.
 - AI summary: `LlmReviewSummary(...)` in [review.py:238](../mr_guardian/core/review.py).
 - Developer profile: `LlmDeveloperProfile(...)` in
-  [developer_profile.py:131](../mr_guardian/core/developer_profile.py).
+  `core/developer_profile.py` (removed later).
 - **Review-level rollup:** where `ReviewRunCreate` is assembled
   ([review_history.py:37](../mr_guardian/core/review_history.py)) set
   `estimated_cost_usd = sum(non-null component costs)` (or `None` if no priced component)
@@ -200,7 +200,7 @@ Before marking complete, run `pytest`, `ruff check .`, `ruff format .`, `mypy mr
   `estimated_cost_usd`/`currency` on `ReviewRunCreate`/`ReviewRunRecord`; schema columns.
 - [mr_guardian/core/engine.py](../mr_guardian/core/engine.py) — per-rule cost in `_llm_metric`.
 - [mr_guardian/core/review.py](../mr_guardian/core/review.py) — summary cost.
-- [mr_guardian/core/developer_profile.py](../mr_guardian/core/developer_profile.py) — profile cost.
+- `mr_guardian/core/developer_profile.py` — profile cost (removed later).
 - [mr_guardian/core/review_history.py](../mr_guardian/core/review_history.py) — review rollup.
 - [mr_guardian/core/manual_review.py](../mr_guardian/core/manual_review.py) — manual-import cost passthrough.
 - [mr_guardian/storage/history.py](../mr_guardian/storage/history.py) — columns, migrations, insert/read.

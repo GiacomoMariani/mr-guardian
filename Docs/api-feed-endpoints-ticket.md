@@ -7,7 +7,7 @@ Opened 2026-06-09.
 **Status (2026-06-09): implemented.** Added `POST /reviews` plus seven per-component
 feeds (findings, triggered-rules, evaluations, policies, llm-metrics, llm-summary,
 developer-profile) in [app/api.py](../app/api.py), backed by `replace_*` / `set_*`
-methods on `ReviewHistoryStore` and a [`review_components`](../mr_guardian/core/review_components.py)
+methods on `ReviewHistoryStore` and a `mr_guardian/core/review_components.py` (removed later)
 core module. Covered by unit tests in [tests/unit/test_api.py](../tests/unit/test_api.py)
 and documented in [Docs/api-review-feeds.md](api-review-feeds.md). Decisions below
 resolved: **idempotent replace** for list feeds; **caller-owns** parent counts/score.
@@ -83,9 +83,9 @@ Body: `LlmReviewSummary`. Idempotent set of the `llm_summary*` columns.
 
 ### 8. Developer profile — `PUT /reviews/{review_id}/developer-profile`
 Body: `LlmDeveloperProfile`. **Lowest-hanging fruit** — the storage method
-`update_developer_profile` ([history.py:366](../mr_guardian/storage/history.py)) already
+`update_developer_profile` ([history.py](../mr_guardian/storage/history.py)) already
 exists and is exercised internally by
-`maybe_update_developer_profile_snapshot` ([mr_guardian/core/developer_profile.py:17](../mr_guardian/core/developer_profile.py)).
+`maybe_update_developer_profile_snapshot` (`mr_guardian/core/developer_profile.py`, removed later).
 This route only needs to wire it to HTTP, unlocking "attach/refresh a profile on an
 existing review" without re-importing the whole run.
 

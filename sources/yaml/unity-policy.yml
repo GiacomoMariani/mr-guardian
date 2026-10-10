@@ -233,6 +233,7 @@ rules:
         unsubscribe_tokens:
           - "-="
           - ".RemoveListener("
+          - ".RemoveAllListeners("
           - "RemoveEventListener("
 
   - id: UNITY-PERF-GC-001
@@ -253,12 +254,15 @@ rules:
           - "FixedUpdate"
         allocation_tokens:
           - "new "
+          - "new["
           - ".Where("
           - ".Select("
           - ".ToList("
           - ".ToArray("
           - "string.Format("
           - "$\""
+          - "$@\""
+          - "@$\""
 
   - id: UNITY-POOLING-001
     type: deterministic
@@ -274,6 +278,7 @@ rules:
           - "Assets/**/*.cs"
         pooling_tokens:
           - "Instantiate("
+          - "Instantiate<"
           - "Destroy("
         runtime_method_name_contains:
           - "Update"
@@ -332,6 +337,7 @@ rules:
           - "Assets/**/*.cs"
         added_lines_contain:
           - "GetComponent<"
+          - "TryGetComponent<"
 
   - id: CSHARP-SIZE-001
     type: deterministic
@@ -386,7 +392,8 @@ rules:
     type: deterministic
     implementation: ai_code_large_change
     evaluation: mr_structure
-    enabled: true
+    # Off: SIZE-FILES-001 has the same limit, and one problem should cost points once.
+    enabled: false
     severity: warning
     source: unity-policy.yml#AI-CODE-001
     description: AI-assisted code should not add unnecessary scope.
@@ -424,6 +431,8 @@ rules:
       Look for initialization that depends on another component being ready too early, event setup that may run before dependencies exist, physics logic in the wrong update loop, or per-frame behavior that belongs in an event-driven path.
       Only report issues grounded in the diff.
     parameters:
+      match:
+        changed_files: ["**/*.cs"]
       inputs:
         include_diff: true
         include_changed_files: true
@@ -443,6 +452,8 @@ rules:
       If the diff does not touch Unity UI code or UI assets, return no findings.
       Only report issues grounded in the diff.
     parameters:
+      match:
+        changed_files: ["**/*.cs", "**/*.unity", "**/*.prefab", "**/*.uxml", "**/*.uss"]
       inputs:
         include_diff: true
         include_changed_files: true
@@ -462,6 +473,8 @@ rules:
       Focus on Addressables, AssetBundle usage, runtime loading paths, memory lifecycle, unload behavior, reference ownership, cache invalidation, and platform-specific content delivery or build-target risks.
       The deterministic UNITY-RESOURCES-001 rule handles direct Resources.Load and Resources.LoadAll matches; only report broader asset-loading issues grounded in the diff.
     parameters:
+      match:
+        changed_files: ["**/*.cs", "**/*.unity", "**/*.prefab", "**/*.asset", "**/*.meta"]
       inputs:
         include_diff: true
         include_changed_files: true
@@ -481,6 +494,8 @@ rules:
       If the diff does not touch Unity physics code, physics components, collision logic, trigger logic, Rigidbody movement, raycasts, casts, or related scene/prefab setup, return no findings.
       Only report issues grounded in the diff.
     parameters:
+      match:
+        changed_files: ["**/*.cs", "**/*.unity", "**/*.prefab", "**/*.asset", "**/*.meta"]
       inputs:
         include_diff: true
         include_changed_files: true
@@ -501,6 +516,8 @@ rules:
       Return an advisory finding when changed ScriptableObject usage appears non-stateless or could persist runtime state back into assets.
       Only report issues grounded in the diff.
     parameters:
+      match:
+        changed_files: ["**/*.cs", "**/*.unity", "**/*.prefab", "**/*.asset", "**/*.meta"]
       inputs:
         include_diff: true
         include_changed_files: true
@@ -511,8 +528,8 @@ rules:
 
   # ###########################################################################
   # NEW UNITY RULES — promoted from personal-notes/proposed-unity-rules.draft.yml
-  # 21 LLM rules (enabled) + 4 deterministic placeholders (enabled: false until
-  # implemented and registered; the engine dispatches by rule ID, not impl name).
+  # 21 LLM rules + 3 deterministic rules, all enabled. The engine finds a deterministic
+  # rule by its `implementation` name.
   # ###########################################################################
   # =========================================================================
   # COMMON  — fires on lots of MRs
@@ -533,6 +550,8 @@ rules:
       Awake/Start or serialized in the inspector.
       Only report issues grounded in the diff.
     parameters:
+      match:
+        changed_files: ["**/*.cs"]
       inputs: { include_diff: true, include_changed_files: true }
       output_contract: { max_findings: 3, allow_blocking: false }
       rarity: common
@@ -551,6 +570,8 @@ rules:
       (string tables / keys). Ignore log messages, exception text, and editor-only
       strings. Only report issues grounded in the diff.
     parameters:
+      match:
+        changed_files: ["**/*.cs", "**/*.unity", "**/*.prefab", "**/*.asset", "**/*.meta"]
       inputs: { include_diff: true, include_changed_files: true }
       output_contract: { max_findings: 3, allow_blocking: false }
       rarity: common
@@ -569,6 +590,8 @@ rules:
       ScriptableObject config. Do not flag genuine constants (math, array sizes,
       buffer lengths). Only report issues grounded in the diff.
     parameters:
+      match:
+        changed_files: ["**/*.cs", "**/*.unity", "**/*.prefab", "**/*.asset", "**/*.meta"]
       inputs: { include_diff: true, include_changed_files: true }
       output_contract: { max_findings: 3, allow_blocking: false }
       rarity: common
@@ -582,7 +605,7 @@ rules:
     evaluation: coding
     enabled: true
     severity: high             # DECISION #1: requested `blocking`, but LLM rules
-                               # cannot block. See deterministic stub at bottom.
+                               # cannot block.
     source: unity-policy.yml#UNITY-NULLREF-LLM-001
     description: Flag missing-reference / null-dereference risk.
     prompt: |
@@ -592,6 +615,8 @@ rules:
       TryGetComponent ignored. Call out the specific dereference that can throw.
       Only report issues grounded in the diff.
     parameters:
+      match:
+        changed_files: ["**/*.cs"]
       inputs: { include_diff: true, include_changed_files: true }
       output_contract: { max_findings: 3, allow_blocking: false }
       rarity: uncommon
@@ -610,6 +635,8 @@ rules:
       allocations inside Update/LateUpdate/FixedUpdate or other hot paths.
       Only report issues grounded in the diff.
     parameters:
+      match:
+        changed_files: ["**/*.cs"]
       inputs: { include_diff: true, include_changed_files: true }
       output_contract: { max_findings: 3, allow_blocking: false }
       rarity: uncommon
@@ -628,6 +655,8 @@ rules:
       frame rate or a particular Time.timeScale. Only report issues grounded in
       the diff.
     parameters:
+      match:
+        changed_files: ["**/*.cs"]
       inputs: { include_diff: true, include_changed_files: true }
       output_contract: { max_findings: 3, allow_blocking: false }
       rarity: uncommon
@@ -647,6 +676,8 @@ rules:
       asset or .meta files, return no findings. Only report issues grounded in
       the diff.
     parameters:
+      match:
+        changed_files: ["**/*.meta", "**/*.png", "**/*.jpg", "**/*.psd", "**/*.tga", "**/*.wav", "**/*.ogg", "**/*.mp3", "**/*.fbx"]
       inputs: { include_diff: true, include_changed_files: true }
       output_contract: { max_findings: 3, allow_blocking: false }
       rarity: uncommon
@@ -664,6 +695,8 @@ rules:
       logging or rethrow, try/catch inside per-frame hot paths, and exceptions
       used for normal control flow. Only report issues grounded in the diff.
     parameters:
+      match:
+        changed_files: ["**/*.cs"]
       inputs: { include_diff: true, include_changed_files: true }
       output_contract: { max_findings: 3, allow_blocking: false }
       rarity: uncommon
@@ -683,13 +716,15 @@ rules:
       without [ShowInInspector]. Assume this project uses Odin Inspector. Only
       report issues grounded in the diff.
     parameters:
+      match:
+        changed_files: ["**/*.cs"]
       inputs: { include_diff: true, include_changed_files: true }
       output_contract: { max_findings: 3, allow_blocking: false }
       rarity: uncommon
 
   - id: UNITY-INPUT-001
     type: deterministic
-    implementation: unity_raw_input_usage     # dispatched by rule ID via registry -> AddedLineTokenRule
+    implementation: unity_raw_input_usage
     evaluation: coding
     enabled: true
     severity: blocking         # promoted from the old LLM hygiene rule
@@ -729,6 +764,8 @@ rules:
       CoroutineHandle values that are never .Kill()ed or are not tied to a segment
       or gameObject). Only report issues grounded in the diff.
     parameters:
+      match:
+        changed_files: ["**/*.cs"]
       inputs: { include_diff: true, include_changed_files: true }
       output_contract: { max_findings: 3, allow_blocking: false }
       rarity: rare
@@ -749,6 +786,8 @@ rules:
       MaterialPropertyBlock to preserve batching. Flag missing MaterialPropertyBlock
       usage explicitly. Only report issues grounded in the diff.
     parameters:
+      match:
+        changed_files: ["**/*.cs"]
       inputs: { include_diff: true, include_changed_files: true }
       output_contract: { max_findings: 3, allow_blocking: false }
       rarity: rare
@@ -769,6 +808,8 @@ rules:
       Also flag input polled in FixedUpdate (missed presses) and input with no
       rebinding path. Only report issues grounded in the diff.
     parameters:
+      match:
+        changed_files: ["**/*.cs"]
       inputs: { include_diff: true, include_changed_files: true }
       output_contract: { max_findings: 3, allow_blocking: false }
       rarity: rare
@@ -787,6 +828,8 @@ rules:
       state that may survive scene reloads unintentionally. Raise a warning when a
       new singleton is added. Only report issues grounded in the diff.
     parameters:
+      match:
+        changed_files: ["**/*.cs"]
       inputs: { include_diff: true, include_changed_files: true }
       output_contract: { max_findings: 3, allow_blocking: false }
       rarity: rare
@@ -805,6 +848,8 @@ rules:
       DontDestroyOnLoad objects that can be duplicated on scene reload without a
       singleton guard. Only report issues grounded in the diff.
     parameters:
+      match:
+        changed_files: ["**/*.cs"]
       inputs: { include_diff: true, include_changed_files: true }
       output_contract: { max_findings: 3, allow_blocking: false }
       rarity: rare
@@ -824,6 +869,8 @@ rules:
       If the diff touches no shader/material code, return no findings. Only report
       issues grounded in the diff.
     parameters:
+      match:
+        changed_files: ["**/*.cs", "**/*.shader", "**/*.hlsl", "**/*.shadergraph", "**/*.mat"]
       inputs: { include_diff: true, include_changed_files: true }
       output_contract: { max_findings: 3, allow_blocking: false }
       rarity: rare
@@ -842,6 +889,8 @@ rules:
       handlers referenced by name with no matching method. If the diff touches no
       animation code, return no findings. Only report issues grounded in the diff.
     parameters:
+      match:
+        changed_files: ["**/*.cs"]
       inputs: { include_diff: true, include_changed_files: true }
       output_contract: { max_findings: 3, allow_blocking: false }
       rarity: rare
@@ -860,19 +909,21 @@ rules:
       runtime scripts, and debug cheats/God-mode toggles not gated behind a build
       flag. Only report issues grounded in the diff.
     parameters:
+      match:
+        changed_files: ["**/*.cs"]
       inputs: { include_diff: true, include_changed_files: true }
       output_contract: { max_findings: 3, allow_blocking: false }
       rarity: rare
 
   - id: UNITY-GEOMETRY-BUDGET-001
     type: deterministic
-    implementation: unity_geometry_triangle_budget  # impl: UnityGeometryBudgetRule (self-extract, ticket 055)
+    implementation: unity_geometry_triangle_budget
     evaluation: coding
     enabled: true
     severity: blocking         # v1: blocks at block_triangles (single severity; warn_triangles = future warning sibling)
     source: unity-policy.yml#UNITY-GEOMETRY-BUDGET-001
     description: Enforce the per-mesh triangle budget.
-    # v1 (ticket 055): counts triangles by parsing .obj; .fbx/.blend/.dae deferred.
+    # v1: counts triangles by parsing .obj; .fbx/.blend/.dae deferred.
     parameters:
       threshold:
         warn_triangles: 20000
@@ -898,6 +949,8 @@ rules:
       UniTask is preferred (allocation-free, PlayerLoop-integrated) and recommend
       UniTask. Only report issues grounded in the diff.
     parameters:
+      match:
+        changed_files: ["**/*.cs"]
       inputs: { include_diff: true, include_changed_files: true }
       output_contract: { max_findings: 3, allow_blocking: false }
       rarity: epic
@@ -916,19 +969,21 @@ rules:
       migration path for changed save schemas, and brittle BinaryFormatter usage.
       Only report issues grounded in the diff.
     parameters:
+      match:
+        changed_files: ["**/*.cs"]
       inputs: { include_diff: true, include_changed_files: true }
       output_contract: { max_findings: 3, allow_blocking: false }
       rarity: epic
 
   - id: UNITY-ASSET-MEMORY-001
     type: deterministic
-    implementation: unity_asset_memory_delta  # impl: UnityAssetMemoryRule (self-extract, ticket 057)
+    implementation: unity_asset_memory_delta
     evaluation: coding
     enabled: true
     severity: blocking         # v1: blocks at block_mb (single severity; warn_mb = future warning sibling)
     source: unity-policy.yml#UNITY-ASSET-MEMORY-001
     description: Flag asset-memory growth for the build.
-    # v1 (ticket 057): estimate texture memory from image dimensions + .meta settings.
+    # v1: estimate texture memory from image dimensions + .meta settings.
     parameters:
       threshold:
         warn_mb: 25
@@ -953,6 +1008,8 @@ rules:
       outcomes, and frame-order-dependent simulation (e.g. growth/economy ticks).
       Only report issues grounded in the diff.
     parameters:
+      match:
+        changed_files: ["**/*.cs"]
       inputs: { include_diff: true, include_changed_files: true }
       output_contract: { max_findings: 3, allow_blocking: false }
       rarity: legendary
@@ -972,6 +1029,8 @@ rules:
       server time source where progression is rewarded. Only report issues
       grounded in the diff.
     parameters:
+      match:
+        changed_files: ["**/*.cs"]
       inputs: { include_diff: true, include_changed_files: true }
       output_contract: { max_findings: 3, allow_blocking: false }
       rarity: legendary

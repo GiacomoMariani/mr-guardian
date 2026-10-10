@@ -33,7 +33,6 @@ def test_accepts_open_merge_request_event() -> None:
         payload=merge_request_payload(action="open"),
     )
 
-    assert result.accepted is True
     assert result.merge_request is not None
     assert result.merge_request.project_id == "42"
     assert result.merge_request.project_ref == "42"
@@ -54,7 +53,6 @@ def test_accepts_reopened_merge_request_event() -> None:
         payload=merge_request_payload(action="reopen"),
     )
 
-    assert result.accepted is True
     assert result.merge_request is not None
     assert result.merge_request.action == "reopen"
 
@@ -65,8 +63,20 @@ def test_ignores_non_merge_request_events() -> None:
         payload={"object_kind": "push"},
     )
 
-    assert result.accepted is False
     assert result.reason == "ignored_event"
+
+
+def test_the_id_gitlab_counts_over_all_projects_is_not_the_number_of_the_merge_request() -> None:
+    payload = merge_request_payload(action="open")
+    attributes = {**payload["object_attributes"], "id": 981234}
+    del attributes["iid"]
+
+    result = process_gitlab_webhook(
+        event_name="Merge Request Hook", payload={**payload, "object_attributes": attributes}
+    )
+
+    assert result.merge_request is not None
+    assert result.merge_request.merge_request_id is None
 
 
 def test_ignores_unsupported_merge_request_actions() -> None:
@@ -75,5 +85,4 @@ def test_ignores_unsupported_merge_request_actions() -> None:
         payload=merge_request_payload(action="update"),
     )
 
-    assert result.accepted is False
     assert result.reason == "ignored_action"

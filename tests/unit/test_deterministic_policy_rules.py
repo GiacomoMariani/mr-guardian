@@ -1,9 +1,11 @@
 from pathlib import Path
 
 from mr_guardian.core import run_review
-from mr_guardian.models.policy import Policy, PolicyRule
+from mr_guardian.models.policy import Policy, PolicyRule, Severity
+from mr_guardian.models.review import EngineReviewResult
 from mr_guardian.models.review_input import ChangedFile, DiffHunk, DiffLine, ReviewInput
 from mr_guardian.rules import default_rule_registry
+from tests.factories import SHIPPED
 
 DETERMINISTIC_RULE_IDS = {
     "SIZE-FILES-001",
@@ -45,7 +47,7 @@ def make_rule(
     rule_id: str,
     *,
     implementation: str,
-    severity: str = "warning",
+    severity: Severity = "warning",
     parameters: dict[str, object] | None = None,
 ) -> PolicyRule:
     return PolicyRule(
@@ -66,36 +68,22 @@ def make_changed_file(
     added_lines: list[str] | None = None,
     deleted_lines: list[str] | None = None,
 ) -> ChangedFile:
-    lines: list[DiffLine] = []
-    next_line = 1
-    for content in deleted_lines or []:
-        lines.append(
-            DiffLine(
-                kind="deletion",
-                content=content,
-                old_line_number=next_line,
-                new_line_number=None,
-            )
-        )
-    for content in added_lines or []:
-        lines.append(
-            DiffLine(
-                kind="addition",
-                content=content,
-                old_line_number=None,
-                new_line_number=next_line,
-            )
-        )
-        next_line += 1
-
+    deleted = [
+        DiffLine(kind="deletion", content=content, old_line_number=1, new_line_number=None)
+        for content in deleted_lines or []
+    ]
+    added = [
+        DiffLine(kind="addition", content=content, old_line_number=None, new_line_number=number)
+        for number, content in enumerate(added_lines or [], start=1)
+    ]
     return ChangedFile(
         path=Path(path),
         status="modified",
-        hunks=[DiffHunk(old_start=1, old_count=1, new_start=1, new_count=1, lines=lines)],
+        hunks=[DiffHunk(old_start=1, old_count=1, new_start=1, new_count=1, lines=deleted + added)],
     )
 
 
-def review(rule: PolicyRule, review_input: ReviewInput):
+def review(rule: PolicyRule, review_input: ReviewInput) -> EngineReviewResult:
     return run_review(
         policy=make_policy(rule),
         review_input=review_input,
@@ -106,7 +94,7 @@ def review(rule: PolicyRule, review_input: ReviewInput):
 def test_default_registry_contains_every_deterministic_rule() -> None:
     registry = default_rule_registry()
 
-    assert all(registry.get(rule_id) is not None for rule_id in DETERMINISTIC_RULE_IDS)
+    assert all(registry.get(SHIPPED[rule_id].implementation) for rule_id in DETERMINISTIC_RULE_IDS)
 
 
 def test_unity_input_001_flags_raw_input() -> None:

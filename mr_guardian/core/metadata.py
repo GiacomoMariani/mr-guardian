@@ -19,4 +19,5 @@ def resolve_description(
     if description_file is None:
         return ""
 
-    return Path(description_file).read_text(encoding="utf-8")
+    # Windows tools put a byte-order mark in front of the first heading.
+    return Path(description_file).read_text(encoding="utf-8-sig")

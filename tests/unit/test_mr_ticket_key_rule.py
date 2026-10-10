@@ -1,7 +1,6 @@
-from mr_guardian.models.policy import Policy, PolicyRule
-from mr_guardian.models.review_input import ReviewInput
-from mr_guardian.rules.base import RuleEvaluationContext
-from mr_guardian.rules.mr_ticket_key import MrTitleTicketKeyRule
+from mr_guardian.models.policy import PolicyRule
+from mr_guardian.models.review import Finding
+from tests.factories import findings_for, make_input
 
 
 def make_rule(
@@ -25,32 +24,18 @@ def make_rule(
     )
 
 
-def make_context(*, title: str, review_scope: str) -> RuleEvaluationContext:
-    return RuleEvaluationContext(
-        policy=Policy(version=1, rules=[]),
-        review_input=ReviewInput(
-            base_ref="main",
-            review_scope=review_scope,
-            title=title,
-            changed_files=[],
-        ),
-    )
+def check(rule: PolicyRule, *, title: str, review_scope: str) -> list[Finding]:
+    return findings_for(rule, make_input(title=title, review_scope=review_scope))
 
 
 def test_passes_when_gitlab_mr_title_contains_ticket_key() -> None:
-    findings = MrTitleTicketKeyRule("MR-TICKET-001").evaluate(
-        make_context(title="TK-234 Add player movement", review_scope="gitlab-webhook"),
-        make_rule(),
-    )
+    findings = check(make_rule(), title="TK-234 Add player movement", review_scope="gitlab-webhook")
 
     assert findings == []
 
 
 def test_fails_when_gitlab_mr_title_missing_ticket_key() -> None:
-    findings = MrTitleTicketKeyRule("MR-TICKET-001").evaluate(
-        make_context(title="Add player movement", review_scope="gitlab-webhook"),
-        make_rule(),
-    )
+    findings = check(make_rule(), title="Add player movement", review_scope="gitlab-webhook")
 
     assert len(findings) == 1
     assert findings[0].rule_id == "MR-TICKET-001"
@@ -61,18 +46,16 @@ def test_fails_when_gitlab_mr_title_missing_ticket_key() -> None:
 
 
 def test_does_not_trigger_for_local_review_scope_by_default() -> None:
-    findings = MrTitleTicketKeyRule("MR-TICKET-001").evaluate(
-        make_context(title="", review_scope="local-all-policies"),
-        make_rule(),
-    )
+    findings = check(make_rule(), title="", review_scope="local-all-policies")
 
     assert findings == []
 
 
 def test_uses_yaml_provided_title_pattern() -> None:
-    findings = MrTitleTicketKeyRule("MR-TICKET-001").evaluate(
-        make_context(title="TK-234 Add player movement", review_scope="gitlab-webhook"),
+    findings = check(
         make_rule(title_pattern=r"\bBUG-\d+\b"),
+        title="TK-234 Add player movement",
+        review_scope="gitlab-webhook",
     )
 
     assert len(findings) == 1
@@ -80,9 +63,8 @@ def test_uses_yaml_provided_title_pattern() -> None:
 
 
 def test_uses_yaml_provided_required_review_scopes() -> None:
-    findings = MrTitleTicketKeyRule("MR-TICKET-001").evaluate(
-        make_context(title="", review_scope="manual-review"),
-        make_rule(required_review_scopes=["gitlab-webhook"]),
+    findings = check(
+        make_rule(required_review_scopes=["gitlab-webhook"]), title="", review_scope="manual-review"
     )
 
     assert findings == []

@@ -76,6 +76,33 @@ Make sure this code follows all best practices.
 
 Those prompts are too broad and produce noisy findings.
 
+## Files
+
+Say which changed files make the rule worth asking. A rule without this setting is
+asked for every change, and every call costs time and money:
+
+```yaml
+parameters:
+  match:
+    changed_files:
+      - "Assets/**/*.cs"
+```
+
+When no changed file matches, the rule is not called and nothing is stored for it.
+When the Unity project is in a sub-folder, a pattern may start with the project or with the
+repository: `Assets/**/*.cs` and `Client/Assets/**/*.cs` find the same files.
+
+Deterministic rules select their files with the same patterns:
+
+| Pattern | Meaning |
+|---|---|
+| `*` | any text, also across folders: `Assets/*.cs` finds `Assets/Game/Hero.cs` |
+| `**/` | any folders, or none: `Assets/**/*.cs` finds `Assets/Hero.cs` too |
+| `?` | one character |
+| `[abc]` | one of these characters. For a folder called `[Tools]`, write `[[]Tools]` |
+
+Upper and lower case count: `*.png` does not find `Hero.PNG`.
+
 ## Inputs
 
 LLM rules can choose which review context they receive:
@@ -95,6 +122,19 @@ context.
 Do not disable both unless the rule can operate from only the title and
 description. Today, most LLM rules should keep both enabled.
 
+Every prompt also holds the merge request's title and description. They go to the AI
+provider together with the diff.
+
+The diff in one prompt is limited to 200,000 characters. When a change is larger, code comes
+first and small files come before large ones. The first code file that no longer fits is cut, and
+everything after it is left out. The prompt names up to 200 of these files and the report up to
+ten, and both say how many more there are.
+
+The content of files that often hold passwords or keys is never sent: `.env*`, `*.env`, `*.pem`,
+`*.key`, `*.p8`, `*.p12`, `*.pfx`, `*.ppk`, `*.jks`, `*.keystore`, `id_rsa*`, `id_dsa*`,
+`id_ecdsa*`, `id_ed25519*`, `google-services.json` and `GoogleService-Info.plist`. The model sees
+only their names, and the report does not mention that their content was held back.
+
 ## Output Contract
 
 MR Guardian asks the LLM to return structured JSON and validates the response.
@@ -109,9 +149,7 @@ parameters:
 
 `max_findings` keeps reports readable. A good default is `3`.
 
-`allow_blocking` should remain `false`. MR Guardian also enforces this in code:
-if an LLM response tries to create a blocking finding, it is downgraded to
-`high`.
+`allow_blocking` must remain `false`. With any other value the rule does not run.
 
 LLM output may include an `evaluation` value per finding. When it is omitted,
 MR Guardian uses the YAML rule's configured evaluation. Invalid evaluation
@@ -129,11 +167,23 @@ info
 
 Do not use `blocking` for LLM rules. Policy loading rejects blocking LLM rules.
 
+The severity in the YAML is also the highest one a finding of this rule can get. The model may
+call a finding less severe, never more. An LLM rule can therefore never block a merge request.
+
 Suggested defaults:
 
 - `info` for design, scope, readability, and maintainability prompts.
 - `warning` for prompts that identify concrete review risk.
 - `high` only when the prompt is narrow and the finding is likely actionable.
+
+## Mistakes in a Rule
+
+A misspelt name or a wrong value under `parameters` does not stop the review. The report shows
+"Rule could not run" with the reason, at the severity of the rule. The model is not asked, and the
+finding costs no points.
+
+A mistake in the rest of the rule, such as a missing `prompt`, makes the whole policy invalid: the
+review stops and says why.
 
 ## Source
 
@@ -153,7 +203,7 @@ LLM rules run only when OpenAI is enabled:
 ```env
 MR_GUARDIAN_LLM_PROVIDER=openai
 MR_GUARDIAN_OPENAI_API_KEY=your_openai_api_key_here
-MR_GUARDIAN_OPENAI_MODEL=gpt-4.1-mini
+MR_GUARDIAN_OPENAI_MODEL=gpt-6-luna
 MR_GUARDIAN_OPENAI_TIMEOUT_SECONDS=30
 MR_GUARDIAN_OPENAI_MAX_RETRIES=2
 MR_GUARDIAN_LLM_SUMMARY_ENABLED=false
@@ -163,8 +213,13 @@ MR_GUARDIAN_LLM_SUMMARY_MAX_CHARS=700
 If the provider is disabled or the API key is missing, LLM rules are skipped.
 
 If OpenAI times out, rate-limits, or returns malformed JSON, MR Guardian reports
-an advisory `info` finding for the affected LLM rule and continues deterministic
-review execution.
+an advisory `info` note for the affected LLM rule and continues deterministic
+review execution. The note says that a check is missing. It is not a problem in the
+merge request, so it costs no points and the rule does not count as triggered.
+
+The remaining AI calls of a review are skipped after three calls in a row without an answer (a
+timeout, a lost connection, a server error or a rate limit), and at once after a rejected API key,
+an unknown model or a used-up quota. An answer that cannot be used does not count.
 
 ## Authoring Checklist
 
@@ -175,5 +230,6 @@ review execution.
 - Make the prompt narrow and evidence-based.
 - Include `Only report issues grounded in the diff.`
 - Set `max_findings` to a small number, usually `3`.
+- Set `match.changed_files` unless the rule is about every change.
 - Keep `allow_blocking: false`.
 - Test the rule with `python -m mr_guardian.cli.main review --base main --no-store`.

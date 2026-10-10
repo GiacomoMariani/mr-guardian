@@ -22,6 +22,13 @@ class GitLabMergeRequestWebhook(BaseModel):
     author: str
     action: GitLabMergeRequestAction
     merge_request_id: str | None = None
+    source_project_id: str | None = None
+    target_project_id: str | None = None
+
+    @property
+    def is_from_fork(self) -> bool:
+        """Return whether the source branch lives in another project."""
+        return self.source_project_id != self.target_project_id
 
     @property
     def project_ref(self) -> str:
@@ -30,10 +37,9 @@ class GitLabMergeRequestWebhook(BaseModel):
 
 
 class GitLabWebhookResult(BaseModel):
-    """Result of processing one GitLab webhook payload."""
+    """The merge request an event asks to review, or the reason why it asks for none."""
 
     model_config = ConfigDict(frozen=True)
 
-    accepted: bool
     reason: str
     merge_request: GitLabMergeRequestWebhook | None = None

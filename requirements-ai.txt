@@ -1,2 +1,1 @@
--r requirements.txt
-openai>=1.35.0
+-e .[ai]

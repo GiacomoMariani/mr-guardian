@@ -2,31 +2,33 @@ from pathlib import Path
 
 from mr_guardian.core import run_review
 from mr_guardian.core.llm_pricing import estimate_cost_usd
-from mr_guardian.models.policy import Policy, PolicyRule
+from mr_guardian.models.policy import Policy, PolicyRule, Severity
 from mr_guardian.models.review import Finding
 from mr_guardian.models.review_input import ChangedFile, ReviewInput
 from mr_guardian.rules import RuleEvaluationContext, RuleRegistry
-from mr_guardian.summarizer_ai import LlmRuleExecutionError, LlmRuleRateLimitError, LlmTokenUsage
+from mr_guardian.rules.base import Violation
+from mr_guardian.summarizer_ai import LlmAnswer, LlmExecutionError, LlmRateLimitError, LlmTokenUsage
 
 
 class FakeRule:
-    def __init__(self, rule_id: str, findings: list[Finding]) -> None:
+    def __init__(self, rule_id: str) -> None:
         self._rule_id = rule_id
-        self._findings = findings
         self.calls = 0
 
     @property
-    def rule_id(self) -> str:
+    def name(self) -> str:
         return self._rule_id
 
-    def evaluate(self, context: RuleEvaluationContext, rule: PolicyRule) -> list[Finding]:
+    def evaluate(self, context: RuleEvaluationContext, rule: PolicyRule) -> list[Violation]:
         self.calls += 1
         assert context.review_input.base_ref == "main"
         assert rule.id == self._rule_id
-        return self._findings
+        return [Violation("A deterministic finding.", Path("Assets/Scripts/Player.cs"), 12)]
 
 
 class FakeLlmRuleRunner:
+    max_concurrency = 1
+
     def __init__(
         self,
         findings: list[Finding],
@@ -37,11 +39,11 @@ class FakeLlmRuleRunner:
         self._usage = usage
         self.calls = 0
 
-    def evaluate(self, *, rule: PolicyRule, review_input: ReviewInput) -> list[Finding]:
+    def evaluate(self, *, rule: PolicyRule, review_input: ReviewInput) -> LlmAnswer[list[Finding]]:
         self.calls += 1
         assert review_input.base_ref == "main"
         assert rule.type == "llm"
-        return self._findings
+        return LlmAnswer(self._findings, self._usage)
 
     @property
     def provider_name(self) -> str:
@@ -51,17 +53,15 @@ class FakeLlmRuleRunner:
     def model_name(self) -> str:
         return "gpt-test"
 
-    @property
-    def last_token_usage(self) -> LlmTokenUsage | None:
-        return self._usage
-
 
 class FailingLlmRuleRunner:
+    max_concurrency = 1
+
     def __init__(self, exc: Exception) -> None:
         self._exc = exc
         self.calls = 0
 
-    def evaluate(self, *, rule: PolicyRule, review_input: ReviewInput) -> list[Finding]:
+    def evaluate(self, *, rule: PolicyRule, review_input: ReviewInput) -> LlmAnswer[list[Finding]]:
         self.calls += 1
         raise self._exc
 
@@ -73,10 +73,6 @@ class FailingLlmRuleRunner:
     def model_name(self) -> str:
         return "gpt-test"
 
-    @property
-    def last_token_usage(self) -> LlmTokenUsage | None:
-        return None
-
 
 def make_policy(*rules: PolicyRule) -> Policy:
     return Policy(
@@ -85,11 +81,11 @@ def make_policy(*rules: PolicyRule) -> Policy:
     )
 
 
-def make_rule(rule_id: str, *, enabled: bool = True, severity: str = "warning") -> PolicyRule:
+def make_rule(rule_id: str, *, enabled: bool = True, severity: Severity = "warning") -> PolicyRule:
     return PolicyRule(
         id=rule_id,
         type="deterministic",
-        implementation="fake_rule",
+        implementation=rule_id,
         evaluation="coding",
         enabled=enabled,
         severity=severity,
@@ -102,7 +98,7 @@ def make_mr_structure_rule(
     rule_id: str,
     *,
     enabled: bool = True,
-    severity: str = "warning",
+    severity: Severity = "warning",
 ) -> PolicyRule:
     return make_rule(rule_id, enabled=enabled, severity=severity).model_copy(
         update={"evaluation": "mr_structure"}
@@ -122,10 +118,10 @@ def make_review_input() -> ReviewInput:
     )
 
 
-def make_finding(rule_id: str, *, severity: str = "warning") -> Finding:
+def make_finding(rule_id: str) -> Finding:
     return Finding(
         rule_id=rule_id,
-        severity=severity,
+        severity="warning",
         message="A deterministic finding.",
         source=f"unity-policy.yml#{rule_id}",
         file_path=Path("Assets/Scripts/Player.cs"),
@@ -150,7 +146,7 @@ def test_runs_review_with_no_rules() -> None:
 
 def test_runs_review_with_one_registered_rule() -> None:
     policy_rule = make_rule("MR-META-001")
-    fake_rule = FakeRule("MR-META-001", [make_finding("MR-META-001")])
+    fake_rule = FakeRule("MR-META-001")
 
     result = run_review(
         policy=make_policy(policy_rule),
@@ -164,7 +160,7 @@ def test_runs_review_with_one_registered_rule() -> None:
 
 def test_skips_disabled_rules() -> None:
     policy_rule = make_rule("MR-META-001", enabled=False)
-    fake_rule = FakeRule("MR-META-001", [make_finding("MR-META-001")])
+    fake_rule = FakeRule("MR-META-001")
 
     result = run_review(
         policy=make_policy(policy_rule),
@@ -187,7 +183,7 @@ def test_skips_llm_rules_when_no_runner_is_configured() -> None:
         prompt="Review the diff.",
         parameters={"inputs": {"include_diff": True}},
     )
-    fake_rule = FakeRule("ARCH-DESIGN-001", [make_finding("ARCH-DESIGN-001")])
+    fake_rule = FakeRule("ARCH-DESIGN-001")
 
     result = run_review(
         policy=make_policy(policy_rule),
@@ -285,13 +281,12 @@ def test_llm_rule_failure_is_reported_without_stopping_review() -> None:
         description="Check architecture concerns.",
         prompt="Review the diff.",
     )
-    deterministic_finding = make_finding("MR-META-001")
-    llm_runner = FailingLlmRuleRunner(LlmRuleExecutionError("LLM provider request timed out."))
+    llm_runner = FailingLlmRuleRunner(LlmExecutionError("LLM provider request timed out."))
 
     result = run_review(
         policy=make_policy(deterministic_rule, llm_rule),
         review_input=make_review_input(),
-        rule_registry=RuleRegistry([FakeRule("MR-META-001", [deterministic_finding])]),
+        rule_registry=RuleRegistry([FakeRule("MR-META-001")]),
         llm_rule_runner=llm_runner,
     )
 
@@ -320,7 +315,7 @@ def test_rate_limited_llm_rule_records_rate_limited_metric() -> None:
         description="Check architecture concerns.",
         prompt="Review the diff.",
     )
-    llm_runner = FailingLlmRuleRunner(LlmRuleRateLimitError("LLM provider rate limit reached."))
+    llm_runner = FailingLlmRuleRunner(LlmRateLimitError("LLM provider rate limit reached."))
 
     result = run_review(
         policy=make_policy(llm_rule),
@@ -335,12 +330,11 @@ def test_rate_limited_llm_rule_records_rate_limited_metric() -> None:
 
 def test_collects_findings_from_rule() -> None:
     policy_rule = make_rule("MR-META-001")
-    finding = make_finding("MR-META-001")
 
     result = run_review(
         policy=make_policy(policy_rule),
         review_input=make_review_input(),
-        rule_registry=RuleRegistry([FakeRule("MR-META-001", [finding])]),
+        rule_registry=RuleRegistry([FakeRule("MR-META-001")]),
     )
 
     assert result.findings[0].message == "A deterministic finding."
@@ -348,19 +342,19 @@ def test_collects_findings_from_rule() -> None:
     assert result.findings[0].line_number == 12
 
 
-def test_preserves_rule_id_and_severity_from_policy_in_findings() -> None:
+def test_findings_get_rule_id_and_severity_from_the_policy() -> None:
     policy_rule = make_rule("MR-META-001", severity="blocking")
-    finding = make_finding("SOME-OTHER-001", severity="info")
 
     result = run_review(
         policy=make_policy(policy_rule),
         review_input=make_review_input(),
-        rule_registry=RuleRegistry([FakeRule("MR-META-001", [finding])]),
+        rule_registry=RuleRegistry([FakeRule("MR-META-001")]),
     )
 
     assert result.findings[0].rule_id == "MR-META-001"
     assert result.findings[0].severity == "blocking"
     assert result.findings[0].source == "unity-policy.yml#MR-META-001"
+    assert result.findings[0].rule_type == "deterministic"
 
 
 def test_computes_finding_counts() -> None:
@@ -372,10 +366,10 @@ def test_computes_finding_counts() -> None:
     )
     registry = RuleRegistry(
         [
-            FakeRule("BLOCKING-TEST-001", [make_finding("BLOCKING-TEST-001")]),
-            FakeRule("HIGH-TEST-001", [make_finding("HIGH-TEST-001")]),
-            FakeRule("WARNING-TEST-001", [make_finding("WARNING-TEST-001")]),
-            FakeRule("INFO-TEST-001", [make_finding("INFO-TEST-001")]),
+            FakeRule("BLOCKING-TEST-001"),
+            FakeRule("HIGH-TEST-001"),
+            FakeRule("WARNING-TEST-001"),
+            FakeRule("INFO-TEST-001"),
         ]
     )
 
@@ -396,8 +390,8 @@ def test_computes_evaluation_summaries() -> None:
     structure_rule = make_mr_structure_rule("MR-STRUCTURE-001", severity="high")
     registry = RuleRegistry(
         [
-            FakeRule("CODE-TEST-001", [make_finding("CODE-TEST-001")]),
-            FakeRule("MR-STRUCTURE-001", [make_finding("MR-STRUCTURE-001")]),
+            FakeRule("CODE-TEST-001"),
+            FakeRule("MR-STRUCTURE-001"),
         ]
     )
 
@@ -426,21 +420,17 @@ def test_computes_risk_level_from_findings() -> None:
     warning_result = run_review(
         policy=warning_policy,
         review_input=make_review_input(),
-        rule_registry=RuleRegistry(
-            [FakeRule("WARNING-TEST-001", [make_finding("WARNING-TEST-001")])]
-        ),
+        rule_registry=RuleRegistry([FakeRule("WARNING-TEST-001")]),
     )
     high_result = run_review(
         policy=high_policy,
         review_input=make_review_input(),
-        rule_registry=RuleRegistry([FakeRule("HIGH-TEST-001", [make_finding("HIGH-TEST-001")])]),
+        rule_registry=RuleRegistry([FakeRule("HIGH-TEST-001")]),
     )
     blocking_result = run_review(
         policy=blocking_policy,
         review_input=make_review_input(),
-        rule_registry=RuleRegistry(
-            [FakeRule("BLOCKING-TEST-001", [make_finding("BLOCKING-TEST-001")])]
-        ),
+        rule_registry=RuleRegistry([FakeRule("BLOCKING-TEST-001")]),
     )
 
     assert warning_result.risk == "warning"

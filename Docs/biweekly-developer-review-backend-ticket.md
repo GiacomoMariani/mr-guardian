@@ -42,7 +42,7 @@ profile" invariant is replaced by the biweekly-review invariant. `pytest` / `ruf
 
 `weekly_llm_reviews` table; `WeeklyLlmReviewCreate`/`WeeklyLlmReviewRecord`
 ([models/weekly_review.py](../mr_guardian/models/weekly_review.py));
-[core/weekly_llm_review.py](../mr_guardian/core/weekly_llm_review.py); the weekly storage
+`core/weekly_llm_review.py` (removed later); the weekly storage
 methods + `POST /weekly-llm-reviews/manual` + GET endpoints ([app/api.py](../app/api.py)).
 
 ## In scope
@@ -76,7 +76,8 @@ field is intentionally omitted — developer-scoped, not a delivery milestone. C
 - Cost columns `estimated_cost_usd REAL`, `currency TEXT NOT NULL DEFAULT 'USD'` like weekly.
 
 ### 3. Core — `mr_guardian/core/developer_review.py` (new)
-Store/load helpers mirroring [core/weekly_llm_review.py](../mr_guardian/core/weekly_llm_review.py):
+Store/load helpers mirroring `core/weekly_llm_review.py` (both files were removed later: the routes
+use the store directly):
 `store_developer_llm_review_payload`, `load_latest_developer_llm_review`,
 `load_recent_developer_llm_reviews`, `load_developer_llm_review`,
 `manual_developer_llm_review_payload_schema`.
@@ -91,7 +92,7 @@ Store/load helpers mirroring [core/weekly_llm_review.py](../mr_guardian/core/wee
 - Stop generating `LlmDeveloperProfile` per review: remove the
   `maybe_update_developer_profile_snapshot` call from
   [core/review_history.py](../mr_guardian/core/review_history.py) `store_review_result`, and
-  retire the generation path in [core/developer_profile.py](../mr_guardian/core/developer_profile.py).
+  retire the generation path in `core/developer_profile.py` (removed later).
 - Keep the `review_runs.developer_profile_*` columns nullable for back-compat **reads** of
   existing rows, but stop writing them. (Full column removal is a later cleanup.)
 - The UI switch (dev detail page + lead drill-down) is in the display ticket — **land both
@@ -122,7 +123,7 @@ Store/load helpers mirroring [core/weekly_llm_review.py](../mr_guardian/core/wee
 - **new:** `mr_guardian/models/developer_review.py`, `mr_guardian/core/developer_review.py`
 - [mr_guardian/storage/history.py](../mr_guardian/storage/history.py), [app/api.py](../app/api.py)
 - [mr_guardian/core/review_history.py](../mr_guardian/core/review_history.py),
-  [mr_guardian/core/developer_profile.py](../mr_guardian/core/developer_profile.py) (stop per-review generation)
+  `mr_guardian/core/developer_profile.py` (stop per-review generation; removed later)
 - AGENTS.md (data-feed note)
 - `personal-notes/post_weekly_mr.py`, `personal-notes/load_to_render.py` (git-ignored demo feed)
 - tests: new `tests/unit/test_developer_review.py`, plus `test_api.py`, `test_review_history_store.py`

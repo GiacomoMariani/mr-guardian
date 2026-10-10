@@ -1,7 +1,7 @@
 # Architecture
 
-MR Guardian is organized around one review pipeline shared by the CLI, GitLab
-webhook service, and Streamlit dashboard.
+MR Guardian is organized around one review pipeline shared by the CLI and the GitLab
+webhook service. The Streamlit dashboard reads the stored history.
 
 ![How it works: merge-request diff → deterministic policy checks + bounded LLM reasoning → single merge verdict](assets/how-it-works.png)
 
@@ -22,7 +22,7 @@ webhook service, and Streamlit dashboard.
 
 ```mermaid
 flowchart TD
-    Entry[CLI / FastAPI Webhook / Streamlit] --> Request[Review Request]
+    Entry[CLI / FastAPI Webhook] --> Request[Review Request]
     Request --> Provider[Git Provider]
     Provider --> Diff[Typed Review Input]
     Request --> Policies[YAML Policy Loader]
@@ -34,6 +34,7 @@ flowchart TD
     LLM --> Findings
     Findings --> Report[Markdown Report]
     Findings --> Store[SQLite Review History]
+    Store --> Dashboard[Streamlit Dashboard]
 ```
 
 ## Core Components
@@ -46,9 +47,9 @@ flowchart TD
 | `mr_guardian.policies` | YAML loading, validation, packaged policy fallback, and policy path resolution. |
 | `mr_guardian.rules` | Deterministic rule implementations and registry. |
 | `mr_guardian.summarizer_ai` | Advisory LLM rule execution, prompting, structured output parsing, and provider error handling. |
-| `mr_guardian.reporting` | Markdown report rendering and review-history output. |
-| `mr_guardian.storage` | SQLite schema, review persistence, triggered-rule queries, and LLM metric storage. |
-| `app` | FastAPI webhook entrypoint and Streamlit dashboard entrypoint. |
+| `mr_guardian.reporting` | One `ReviewOutcome` per review, drawn as Markdown for GitLab and as HTML for the dashboard; text from the merge request is escaped. |
+| `mr_guardian.storage` | SQLite history: `schema` creates and upgrades the tables, `rows` converts between models and rows, `history` reads and writes inside transactions. |
+| `app` | FastAPI and Streamlit entrypoints; `app/dashboard` holds the page sections. |
 
 ## Policy Model
 
@@ -94,8 +95,9 @@ MR structure risk
 ```
 
 Each summary stores the dimension, risk, severity counts, and triggered rule
-IDs for that dimension. Reports show this near the top so reviewers can tell
-whether the main problem is implementation quality, MR readiness, or both.
+IDs for that dimension. The Lead Review tab and the developer page show the
+score and the counts of each dimension, so a lead can tell whether the main
+problem is implementation quality, MR readiness, or both.
 
 ## Deterministic Rules
 
@@ -110,8 +112,27 @@ such as:
 - Unity event lifecycle, per-frame allocation, pooling, and `Resources.Load`
   patterns.
 
-Each deterministic rule has focused tests and is registered through the rule
-registry.
+Each deterministic rule is a small function that yields violations, bound to the name
+policies use for it:
+
+```python
+class LineLimit(RuleParameters):
+    """The most lines one merge request may add and delete."""
+
+    maximum: Limit = Field(validation_alias=AliasPath("threshold", "max_changed_lines"))
+
+
+@implementation("size_changed_lines", LineLimit)
+def changed_lines(context: RuleEvaluationContext, limit: LineLimit) -> Iterator[Violation]:
+    """Flag reviews that add and delete too many lines."""
+    yield from _over(context.review_input.changed_line_count, limit.maximum, "lines")
+```
+
+The parameters are a Pydantic model that reads the rule's YAML `parameters`. The engine
+adds rule ID, severity, and source, so one check can serve several policy rules. A rule
+whose `implementation` is unknown, or whose parameters are invalid (also an empty list that
+the rule cannot do without), is reported as a finding; it never passes silently. Each rule has
+focused tests.
 
 ## LLM Rules
 
@@ -125,9 +146,11 @@ Important boundaries:
 - LLM rules cannot be configured as blocking.
 - LLM rules inherit the YAML rule's evaluation dimension unless validated model
   output supplies a supported dimension.
-- Returned blocking findings are defensively downgraded.
+- A returned finding is never more severe than its rule in the YAML.
 - Missing dependencies, rate limits, malformed responses, and provider failures
-  become advisory `info` findings.
+  become advisory `info` notes that cost no points.
+- A rule is only asked when a changed file matches its `match.changed_files`; up to four
+  calls run at the same time, and results keep the policy order.
 - Per-rule duration and token usage are captured when the provider reports them.
 
 This keeps deterministic review reliable while still allowing judgment-heavy

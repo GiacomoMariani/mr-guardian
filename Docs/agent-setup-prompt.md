@@ -27,7 +27,7 @@ Start by inspecting:
 - pyproject.toml
 
 Setup steps:
-1. Confirm the Python version is 3.10 or newer.
+1. Confirm the Python version is 3.12 or newer.
 2. Install the appropriate dependencies:
    - development setup:
      python -m pip install -e ".[dev,dashboard,server,ai]"
@@ -52,6 +52,7 @@ Setup steps:
 7. If GitLab webhook automation is needed, set:
    - GITLAB_WEBHOOK_SECRET
    - GITLAB_BASE_URL
+   - GITLAB_PROJECT_ID to accept webhooks of one project only
    - GITLAB_REMOTE_NAME
    - GITLAB_WORKTREE_DIR
    - GITLAB_POST_REVIEW_COMMENTS
@@ -66,7 +67,7 @@ Verification commands:
 Development checks, if this is a source checkout:
 - python -m pytest
 - python -m ruff check .
-- python -m mypy mr_guardian
+- python -m mypy
 
 Answer these common setup questions:
 - Is MR Guardian GitLab-only?

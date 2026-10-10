@@ -1,10 +1,13 @@
+import errno
 import json
+from functools import partial
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
 from mr_guardian.cli.main import app
+from mr_guardian.config import load_env_file
 from mr_guardian.core.review import PolicyReviewResult, ReviewRequest, ReviewResult
 from mr_guardian.models.history import ReviewRunCreate
 from mr_guardian.models.review import EngineReviewResult, Finding, FindingCounts
@@ -83,6 +86,41 @@ def test_review_command_exits_successfully(monkeypatch: pytest.MonkeyPatch) -> N
     assert result.exit_code == 0
 
 
+@pytest.mark.parametrize(
+    ("options", "exit_code"),
+    [
+        ([], 0),
+        (["--fail-on", "blocking"], 0),
+        (["--fail-on", "high"], 0),
+        (["--fail-on", "warning"], 1),
+        (["--fail-on", "info"], 1),
+    ],
+)
+def test_fail_on_sets_the_exit_code(
+    store: ReviewHistoryStore,
+    monkeypatch: pytest.MonkeyPatch,
+    options: list[str],
+    exit_code: int,
+) -> None:
+    rule = Finding(
+        rule_id="R", severity="warning", message="m", source="s", rule_type="deterministic"
+    )
+    findings = [rule, rule.model_copy(update={"severity": "high", "rule_type": "llm"})]
+    engine_result = EngineReviewResult(
+        risk="high", findings=findings, counts=FindingCounts.from_findings(findings)
+    )
+    reviewed = make_empty_review_result("main", Path("sources/yaml")).model_copy(
+        update={"engine_result": engine_result}
+    )
+    monkeypatch.setattr("mr_guardian.cli.main.review_merge_request", lambda *_, **__: reviewed)
+
+    result = CliRunner().invoke(app, ["review", "--base", "main", *options])
+
+    assert result.exit_code == exit_code
+    assert "MR Guardian Review" in result.output
+    assert len(store.recent_review_runs()) == 1
+
+
 def test_review_command_outputs_real_report(monkeypatch: pytest.MonkeyPatch) -> None:
     def fake_review_merge_request(request: ReviewRequest, **_: object) -> ReviewResult:
         return make_empty_review_result(request.base, request.policy_directory)
@@ -102,9 +140,13 @@ def test_review_command_outputs_real_report(monkeypatch: pytest.MonkeyPatch) -> 
 
 
 def test_review_command_accepts_base_and_policy_dir_options(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     captured_request: ReviewRequest | None = None
+    policy_directory = tmp_path / "custom-policies"
+    policy_directory.mkdir()
+    (policy_directory / "team.yml").touch()
 
     def fake_review_merge_request(request: ReviewRequest, **_: object) -> ReviewResult:
         nonlocal captured_request
@@ -117,13 +159,13 @@ def test_review_command_accepts_base_and_policy_dir_options(
 
     result = runner.invoke(
         app,
-        ["review", "--base", "develop", "--policy-dir", "custom-policies"],
+        ["review", "--base", "develop", "--policy-dir", str(policy_directory)],
     )
 
     assert result.exit_code == 0
     assert captured_request == ReviewRequest(
         base="develop",
-        policy_directory=Path("custom-policies"),
+        policy_directory=policy_directory,
     )
 
 
@@ -249,6 +291,7 @@ def test_review_command_stores_review_history(
                 )
             ],
             developer_id="Test User",
+            ticket_key="TK-234",
             review_input=ReviewInput(
                 base_ref=request.base,
                 title=request.title,
@@ -462,12 +505,79 @@ def test_log_report_command_outputs_stored_report(tmp_path: Path) -> None:
 
 def test_log_report_command_reports_missing_review_id(tmp_path: Path) -> None:
     database_path = tmp_path / "history.sqlite"
+    ReviewHistoryStore(database_path).close()
     runner = CliRunner()
 
     result = runner.invoke(app, ["log-report", "999", "--db", str(database_path)])
 
-    assert result.exit_code != 0
+    assert result.exit_code == 2
     assert "No review run found with ID 999" in result.output
+    assert "Traceback" not in result.stderr
+
+
+def test_a_reader_that_closed_the_pipe_is_no_crash(monkeypatch: pytest.MonkeyPatch) -> None:
+    def closed(*_: object, **__: object) -> str:
+        raise BrokenPipeError(errno.EPIPE, "Broken pipe")  # mr-guardian logs | head -1
+
+    monkeypatch.setattr("mr_guardian.cli.main.render_review_history", closed)
+
+    result = CliRunner().invoke(app, ["logs"])
+
+    assert (result.exit_code, result.stderr) == (1, "")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["logs"],
+        ["log-report", "1"],
+        ["clear-logs", "--yes"],
+        ["submit-manual-review", "--file", "review.json"],
+    ],
+)
+def test_a_history_that_cannot_be_used_is_explained_in_one_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: list[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    Path("review.json").write_text(json.dumps(valid_manual_review_payload()), encoding="utf-8")
+    Path("notes.txt").write_text("These are my notes. " * 50, encoding="utf-8")
+
+    result = CliRunner().invoke(app, [*command, "--db", "notes.txt"])
+
+    assert result.exit_code == 2
+    assert result.stderr == "The review history cannot be used: file is not a database\n"
+
+
+@pytest.mark.parametrize("command", [["logs", "--limit"], ["log-report", "--"]])
+@pytest.mark.parametrize("number", [2**63, -(2**63) - 1])
+def test_a_number_the_history_cannot_hold_is_refused(command: list[str], number: int) -> None:
+    result = CliRunner().invoke(app, [*command, str(number)])
+
+    assert result.exit_code == 2
+    assert "is not in the range" in result.stderr
+
+
+def test_a_crash_never_looks_like_a_finding(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("mr_guardian.cli.main.render_review_history", lambda *_, **__: 1 / 0)
+
+    result = CliRunner().invoke(app, ["logs"])
+
+    assert result.exit_code == 2
+    assert "ZeroDivisionError: division by zero" in result.stderr
+
+
+def test_a_settings_file_that_cannot_be_read_stops_the_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = tmp_path / "settings"
+    settings.write_text("MR_GUARDIAN_ADMIN_TOKEN=x", encoding="utf-16")
+    monkeypatch.setattr("mr_guardian.config.load_env_file", partial(load_env_file, settings))
+
+    result = CliRunner().invoke(app, ["logs"])
+
+    assert result.exit_code == 2
+    assert result.stderr.startswith(f"The settings file '{settings}' could not be read as UTF-8")
+    assert result.stderr.count("\n") == 1
 
 
 def test_clear_logs_command_requires_confirmation(tmp_path: Path) -> None:
@@ -505,4 +615,5 @@ def test_clear_logs_command_removes_review_history(tmp_path: Path) -> None:
     result = runner.invoke(app, ["clear-logs", "--db", str(database_path), "--yes"])
 
     assert result.exit_code == 0
-    assert "Removed 1 review run(s)." in result.output
+    removed = "Removed: reviews 1, weekly reviews 0, developer reviews 0, eta notes 0"
+    assert removed in result.output

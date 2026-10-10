@@ -29,12 +29,12 @@ The overall result is one of five states, shown as a colored pill on the dashboa
 | Endpoint | Purpose |
 |---|---|
 | `GET /weekly-llm-reviews/schema` | Read the accepted JSON schema. |
-| `GET /weekly-llm-reviews` | List recent reviews, newest first (`?limit=N`, default 20). |
+| `GET /weekly-llm-reviews` | List recent reviews, newest first (`?limit=N`, 1 to 500, default 20). |
 | `GET /weekly-llm-reviews/{weekly_review_id}` | Read one stored review by ID. |
 | `POST /weekly-llm-reviews/manual` | Store a manually generated weekly LLM review. |
 
-If `MR_GUARDIAN_ADMIN_TOKEN` is configured, the `POST` request must include the
-`x-mr-guardian-admin-token: <token>` header.
+`MR_GUARDIAN_ADMIN_TOKEN` must be set on the server (otherwise `POST` returns `503`), and
+the `POST` request must include the `x-mr-guardian-admin-token: <token>` header.
 
 ## Example Payload
 
@@ -66,12 +66,21 @@ If `MR_GUARDIAN_ADMIN_TOKEN` is configured, the `POST` request must include the
   "input_tokens": 1200,
   "output_tokens": 240,
   "total_tokens": 1440,
+  "cached_input_tokens": 900,
   "estimated_cost_usd": 0.0031,
+  "cache_savings_usd": 0.0003,
   "currency": "USD"
 }
 ```
 
-`week_start` must be a Monday and `week_end` must be a Sunday. If `created_at`
+`cached_input_tokens` and `cache_savings_usd` are optional. The panel shows the saving next to
+the cost.
+
+`estimated_cost_usd` is only what writing the weekly review cost. The panel adds up the whole week
+itself: the merge request reviews from Monday to Sunday (UTC), the weekly review, and the developer
+reviews whose two weeks end in it. The Trends tab shows the same totals for every week.
+
+`week_start` must be a Monday and `week_end` the Sunday six days later. If `created_at`
 is omitted, MR Guardian stores the current UTC timestamp. `phase` is optional and
 defaults to `Beta Phase`.
 

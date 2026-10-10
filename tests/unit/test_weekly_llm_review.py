@@ -80,3 +80,25 @@ def test_rejects_invalid_result() -> None:
 
     with pytest.raises(ValidationError):
         WeeklyLlmReviewCreate.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"summary": "  "}, "Field must not be empty"),
+        ({"top_risks": ["Slow reviews", " "]}, "List items must not be empty"),
+        ({"currency": "EURO"}, "three-letter code"),
+        ({"currency": "12$"}, "three-letter code"),
+    ],
+)
+def test_rejects_text_that_says_nothing(changes: dict[str, object], message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        WeeklyLlmReviewCreate.model_validate(valid_weekly_review_payload() | changes)
+
+
+def test_tidies_text_and_currency() -> None:
+    review = WeeklyLlmReviewCreate.model_validate(
+        valid_weekly_review_payload() | {"summary": " Good week. ", "currency": " eur "}
+    )
+
+    assert (review.summary, review.currency) == ("Good week.", "EUR")

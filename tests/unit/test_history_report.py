@@ -1,7 +1,7 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from mr_guardian.models.history import ReviewRunRecord, TriggeredRuleStat
-from mr_guardian.reporting.history import render_clear_history_result, render_review_history
+from mr_guardian.reporting.history import render_reset_result, render_review_history
 
 
 def test_renders_empty_review_history() -> None:
@@ -16,7 +16,7 @@ def test_renders_review_history_table() -> None:
         [
             ReviewRunRecord(
                 review_id=1,
-                timestamp=datetime(2026, 5, 22, 10, 30, tzinfo=timezone.utc),
+                timestamp=datetime(2026, 5, 22, 10, 30, tzinfo=UTC),
                 review_scope="local-all-policies",
                 branch_name="feature/history",
                 mr_id="42",
@@ -44,5 +44,6 @@ def test_renders_review_history_table() -> None:
     assert "Count" in report
 
 
-def test_renders_clear_history_result() -> None:
-    assert render_clear_history_result(2) == "Removed 2 review run(s)."
+def test_a_reset_says_what_it_deleted() -> None:
+    removed = {"reviews": 2, "developer_reviews": 5}
+    assert render_reset_result(removed) == "Removed: reviews 2, developer reviews 5"

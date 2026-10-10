@@ -1,12 +1,40 @@
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.api import app
+from mr_guardian.core.gitlab_reviews import GitLabTriggeredReview
 from mr_guardian.models.gitlab import GitLabMergeRequestWebhook
 from mr_guardian.providers.gitlab_sync import GitLabRepositorySyncError
 from mr_guardian.storage import ReviewHistoryStore
+
+ADMIN_TOKEN = "expected-token"
+ADMIN_ROUTES = [
+    ("POST", "/reviews/manual"),
+    ("POST", "/reviews"),
+    ("POST", "/reviews/import"),
+    ("POST", "/weekly-llm-reviews/manual"),
+    ("POST", "/developer-llm-reviews/manual"),
+    ("POST", "/dashboard/eta-note"),
+    ("DELETE", "/reviews/1"),
+    ("POST", "/reviews/1/finality"),
+    ("POST", "/reviews/1/findings"),
+    ("POST", "/reviews/1/triggered-rules"),
+    ("POST", "/reviews/1/evaluations"),
+    ("POST", "/reviews/1/policies"),
+    ("POST", "/reviews/1/llm-metrics"),
+    ("PUT", "/reviews/1/llm-summary"),
+    ("PUT", "/reviews/1/developer-profile"),
+    ("POST", "/admin/reset"),
+    ("POST", "/admin/sync"),
+]
+
+
+@pytest.fixture(autouse=True)
+def _admin_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MR_GUARDIAN_ADMIN_TOKEN", ADMIN_TOKEN)
 
 
 def merge_request_payload(*, action: str = "open") -> dict[str, Any]:
@@ -204,19 +232,14 @@ def test_api_returns_eta_note_schema() -> None:
     assert "target_date" in body["properties"]
 
 
-def test_api_returns_empty_eta_note(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(tmp_path / "history.sqlite"))
-
+def test_api_returns_empty_eta_note() -> None:
     response = client().get("/dashboard/eta-note")
 
     assert response.status_code == 200
     assert response.json() is None
 
 
-def test_api_stores_and_returns_eta_note(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(tmp_path / "history.sqlite"))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
-
+def test_api_stores_and_returns_eta_note() -> None:
     response = client().post(
         "/dashboard/eta-note",
         json={
@@ -236,10 +259,7 @@ def test_api_stores_and_returns_eta_note(monkeypatch, tmp_path) -> None:
     assert get_response.json()["message"] == "Milestone looks merge-ready by Friday."
 
 
-def test_api_eta_note_post_overwrites_previous_note(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(tmp_path / "history.sqlite"))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
-
+def test_api_eta_note_post_overwrites_previous_note(tmp_path: Path) -> None:
     client().post(
         "/dashboard/eta-note",
         json={"message": "First ETA.", "target_date": "2026-06-05"},
@@ -264,10 +284,7 @@ def test_api_eta_note_post_overwrites_previous_note(monkeypatch, tmp_path) -> No
     assert note.message == "Second ETA."
 
 
-def test_api_eta_note_admin_token_is_enforced(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(tmp_path / "history.sqlite"))
-    monkeypatch.setenv("MR_GUARDIAN_ADMIN_TOKEN", "expected-token")
-
+def test_api_eta_note_admin_token_is_enforced() -> None:
     response = client().post(
         "/dashboard/eta-note",
         headers={"x-mr-guardian-admin-token": "wrong-token"},
@@ -278,10 +295,7 @@ def test_api_eta_note_admin_token_is_enforced(monkeypatch, tmp_path) -> None:
     assert response.json() == {"detail": "Invalid MR Guardian admin token."}
 
 
-def test_api_eta_note_accepts_valid_admin_token(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(tmp_path / "history.sqlite"))
-    monkeypatch.setenv("MR_GUARDIAN_ADMIN_TOKEN", "expected-token")
-
+def test_api_eta_note_accepts_valid_admin_token() -> None:
     response = client().post(
         "/dashboard/eta-note",
         headers={"x-mr-guardian-admin-token": "expected-token"},
@@ -292,10 +306,7 @@ def test_api_eta_note_accepts_valid_admin_token(monkeypatch, tmp_path) -> None:
     assert response.json()["message"] == "Delivery ETA."
 
 
-def test_api_eta_note_rejects_invalid_payloads(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(tmp_path / "history.sqlite"))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
-
+def test_api_eta_note_rejects_invalid_payloads() -> None:
     invalid_json_response = client().post(
         "/dashboard/eta-note",
         content="{",
@@ -318,9 +329,8 @@ def test_api_eta_note_rejects_invalid_payloads(monkeypatch, tmp_path) -> None:
     assert "Invalid ETA note structure" in bad_date_response.json()["detail"]
 
 
-def test_api_stores_valid_manual_review(monkeypatch, tmp_path) -> None:
+def test_api_stores_valid_manual_review(tmp_path: Path) -> None:
     database_path = tmp_path / "history.sqlite"
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(database_path))
 
     response = client().post("/reviews/manual", json=manual_review_payload())
 
@@ -344,10 +354,8 @@ def test_api_stores_valid_manual_review(monkeypatch, tmp_path) -> None:
     assert record.findings[0].rule_id == "MANUAL-001"
 
 
-def test_api_stores_valid_weekly_llm_review(monkeypatch, tmp_path) -> None:
+def test_api_stores_valid_weekly_llm_review(tmp_path: Path) -> None:
     database_path = tmp_path / "history.sqlite"
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(database_path))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
 
     response = client().post(
         "/weekly-llm-reviews/manual",
@@ -377,10 +385,7 @@ def test_api_stores_valid_weekly_llm_review(monkeypatch, tmp_path) -> None:
     assert record.top_risks == ["Two tickets still have high-risk review signals."]
 
 
-def test_api_weekly_llm_review_admin_token_is_enforced(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(tmp_path / "history.sqlite"))
-    monkeypatch.setenv("MR_GUARDIAN_ADMIN_TOKEN", "expected-token")
-
+def test_api_weekly_llm_review_admin_token_is_enforced() -> None:
     response = client().post(
         "/weekly-llm-reviews/manual",
         headers={"x-mr-guardian-admin-token": "wrong-token"},
@@ -391,10 +396,7 @@ def test_api_weekly_llm_review_admin_token_is_enforced(monkeypatch, tmp_path) ->
     assert response.json() == {"detail": "Invalid MR Guardian admin token."}
 
 
-def test_api_rejects_invalid_weekly_llm_review_payload(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(tmp_path / "history.sqlite"))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
-
+def test_api_rejects_invalid_weekly_llm_review_payload() -> None:
     payload = weekly_review_payload()
     payload["week_start"] = "2026-06-02"
 
@@ -405,10 +407,7 @@ def test_api_rejects_invalid_weekly_llm_review_payload(monkeypatch, tmp_path) ->
     assert "week_start must be a Monday" in response.json()["detail"]
 
 
-def test_api_rejects_invalid_weekly_llm_review_json(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(tmp_path / "history.sqlite"))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
-
+def test_api_rejects_invalid_weekly_llm_review_json() -> None:
     invalid_json_response = client().post(
         "/weekly-llm-reviews/manual",
         content="{",
@@ -422,10 +421,8 @@ def test_api_rejects_invalid_weekly_llm_review_json(monkeypatch, tmp_path) -> No
     assert non_object_response.json() == {"detail": "Expected JSON object payload."}
 
 
-def test_api_stores_valid_developer_llm_review(monkeypatch, tmp_path) -> None:
+def test_api_stores_valid_developer_llm_review(tmp_path: Path) -> None:
     database_path = tmp_path / "history.sqlite"
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(database_path))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
 
     response = client().post(
         "/developer-llm-reviews/manual",
@@ -443,23 +440,16 @@ def test_api_stores_valid_developer_llm_review(monkeypatch, tmp_path) -> None:
         "score": 92,
     }
 
-    store = ReviewHistoryStore(database_path)
-    try:
-        record = store.latest_developer_llm_review("Jack")
-    finally:
-        store.close()
+    with ReviewHistoryStore(database_path) as store:
+        [record] = store.recent_developer_llm_reviews(developer_id="Jack")
 
-    assert record is not None
     assert record.result == "on_track"
     assert record.currency == "USD"
     assert record.estimated_cost_usd == 0.0011
     assert record.top_risks == ["UNITY-ODIN-FIELD-LLM-001"]
 
 
-def test_api_rejects_invalid_developer_llm_review_payload(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(tmp_path / "history.sqlite"))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
-
+def test_api_rejects_invalid_developer_llm_review_payload() -> None:
     payload = developer_review_payload()
     payload["period_start"] = "2026-06-02"  # not a Monday
 
@@ -470,10 +460,8 @@ def test_api_rejects_invalid_developer_llm_review_payload(monkeypatch, tmp_path)
     assert "period_start must be a Monday" in response.json()["detail"]
 
 
-def test_api_deletes_existing_review(monkeypatch, tmp_path) -> None:
+def test_api_deletes_existing_review(tmp_path: Path) -> None:
     database_path = tmp_path / "history.sqlite"
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(database_path))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
 
     stored_response = client().post("/reviews/manual", json=manual_review_payload())
     review_id = stored_response.json()["review_id"]
@@ -492,33 +480,21 @@ def test_api_deletes_existing_review(monkeypatch, tmp_path) -> None:
     assert record is None
 
 
-def test_api_reports_missing_review_delete(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(tmp_path / "history.sqlite"))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
-
+def test_api_reports_missing_review_delete() -> None:
     response = client().delete("/reviews/999")
 
     assert response.status_code == 404
     assert response.json() == {"detail": "Review 999 was not found."}
 
 
-def test_api_rejects_invalid_review_delete_id(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(tmp_path / "history.sqlite"))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
-
+def test_api_rejects_invalid_review_delete_id() -> None:
     response = client().delete("/reviews/0")
 
     assert response.status_code == 400
     assert response.json() == {"detail": "Review ID must be a positive integer."}
 
 
-def test_api_rejects_invalid_admin_token_for_review_delete(
-    monkeypatch,
-    tmp_path,
-) -> None:
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(tmp_path / "history.sqlite"))
-    monkeypatch.setenv("MR_GUARDIAN_ADMIN_TOKEN", "expected-token")
-
+def test_api_rejects_invalid_admin_token_for_review_delete() -> None:
     response = client().delete(
         "/reviews/1",
         headers={"x-mr-guardian-admin-token": "wrong-token"},
@@ -528,14 +504,7 @@ def test_api_rejects_invalid_admin_token_for_review_delete(
     assert response.json() == {"detail": "Invalid MR Guardian admin token."}
 
 
-def test_api_accepts_valid_admin_token_for_review_delete(
-    monkeypatch,
-    tmp_path,
-) -> None:
-    database_path = tmp_path / "history.sqlite"
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(database_path))
-    monkeypatch.setenv("MR_GUARDIAN_ADMIN_TOKEN", "expected-token")
-
+def test_api_accepts_valid_admin_token_for_review_delete() -> None:
     stored_response = client().post("/reviews/manual", json=manual_review_payload())
     review_id = stored_response.json()["review_id"]
     response = client().delete(
@@ -547,13 +516,8 @@ def test_api_accepts_valid_admin_token_for_review_delete(
     assert response.json() == {"status": "deleted", "review_id": review_id}
 
 
-def test_api_sets_review_finality_and_clears_previous_final_review(
-    monkeypatch,
-    tmp_path,
-) -> None:
+def test_api_sets_review_finality_and_clears_previous_final_review(tmp_path: Path) -> None:
     database_path = tmp_path / "history.sqlite"
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(database_path))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
 
     first_review_id = (
         client()
@@ -605,11 +569,7 @@ def test_api_sets_review_finality_and_clears_previous_final_review(
     assert second.is_final is True
 
 
-def test_api_unsets_review_finality(monkeypatch, tmp_path) -> None:
-    database_path = tmp_path / "history.sqlite"
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(database_path))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
-
+def test_api_unsets_review_finality() -> None:
     review_id = client().post("/reviews/manual", json=manual_review_payload()).json()["review_id"]
     client().post(f"/reviews/{review_id}/finality", json={"final": True})
     response = client().post(f"/reviews/{review_id}/finality", json={"final": False})
@@ -619,33 +579,21 @@ def test_api_unsets_review_finality(monkeypatch, tmp_path) -> None:
     assert response.json()["cleared_review_ids"] == []
 
 
-def test_api_reports_missing_review_finality_update(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(tmp_path / "history.sqlite"))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
-
+def test_api_reports_missing_review_finality_update() -> None:
     response = client().post("/reviews/999/finality", json={"final": True})
 
     assert response.status_code == 404
     assert response.json() == {"detail": "Review 999 was not found."}
 
 
-def test_api_rejects_invalid_review_finality_id(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(tmp_path / "history.sqlite"))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
-
+def test_api_rejects_invalid_review_finality_id() -> None:
     response = client().post("/reviews/0/finality", json={"final": True})
 
     assert response.status_code == 400
     assert response.json() == {"detail": "Review ID must be a positive integer."}
 
 
-def test_api_rejects_invalid_admin_token_for_review_finality(
-    monkeypatch,
-    tmp_path,
-) -> None:
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(tmp_path / "history.sqlite"))
-    monkeypatch.setenv("MR_GUARDIAN_ADMIN_TOKEN", "expected-token")
-
+def test_api_rejects_invalid_admin_token_for_review_finality() -> None:
     response = client().post(
         "/reviews/1/finality",
         headers={"x-mr-guardian-admin-token": "wrong-token"},
@@ -656,14 +604,7 @@ def test_api_rejects_invalid_admin_token_for_review_finality(
     assert response.json() == {"detail": "Invalid MR Guardian admin token."}
 
 
-def test_api_accepts_valid_admin_token_for_review_finality(
-    monkeypatch,
-    tmp_path,
-) -> None:
-    database_path = tmp_path / "history.sqlite"
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(database_path))
-    monkeypatch.setenv("MR_GUARDIAN_ADMIN_TOKEN", "expected-token")
-
+def test_api_accepts_valid_admin_token_for_review_finality() -> None:
     review_id = client().post("/reviews/manual", json=manual_review_payload()).json()["review_id"]
     response = client().post(
         f"/reviews/{review_id}/finality",
@@ -675,13 +616,7 @@ def test_api_accepts_valid_admin_token_for_review_finality(
     assert response.json()["is_final"] is True
 
 
-def test_api_rejects_invalid_review_finality_payloads(
-    monkeypatch,
-    tmp_path,
-) -> None:
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(tmp_path / "history.sqlite"))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
-
+def test_api_rejects_invalid_review_finality_payloads() -> None:
     invalid_json_response = client().post(
         "/reviews/1/finality",
         content="{",
@@ -704,16 +639,7 @@ def test_api_rejects_invalid_review_finality_payloads(
     assert "Invalid review finality structure" in non_boolean_response.json()["detail"]
 
 
-def test_streamlit_has_no_review_delete_ui() -> None:
-    source = Path("app/streamlit_app.py").read_text(encoding="utf-8")
-
-    assert "delete_review" not in source
-    assert "DELETE /reviews" not in source
-
-
-def test_api_rejects_invalid_manual_review_payload(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(tmp_path / "history.sqlite"))
-
+def test_api_rejects_invalid_manual_review_payload() -> None:
     payload = manual_review_payload()
     payload.pop("branch_name")
     response = client().post("/reviews/manual", json=payload)
@@ -722,9 +648,7 @@ def test_api_rejects_invalid_manual_review_payload(monkeypatch, tmp_path) -> Non
     assert "Invalid manual review structure" in response.json()["detail"]
 
 
-def test_api_rejects_manual_review_risk_mismatch(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(tmp_path / "history.sqlite"))
-
+def test_api_rejects_manual_review_risk_mismatch() -> None:
     payload = manual_review_payload()
     payload["risk"] = "none"
     response = client().post("/reviews/manual", json=payload)
@@ -733,17 +657,14 @@ def test_api_rejects_manual_review_risk_mismatch(monkeypatch, tmp_path) -> None:
     assert "does not match findings risk" in response.json()["detail"]
 
 
-def test_api_rejects_non_object_manual_review_payload(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(tmp_path / "history.sqlite"))
-
+def test_api_rejects_non_object_manual_review_payload() -> None:
     response = client().post("/reviews/manual", json=[])
 
     assert response.status_code == 400
     assert response.json() == {"detail": "Expected JSON object payload."}
 
 
-def test_api_accepts_valid_open_merge_request_webhook(monkeypatch) -> None:
-    monkeypatch.delenv("GITLAB_WEBHOOK_SECRET", raising=False)
+def test_api_accepts_valid_open_merge_request_webhook(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("app.api.review_gitlab_merge_request", fake_triggered_review)
 
     response = client().post(
@@ -766,8 +687,7 @@ def test_api_accepts_valid_open_merge_request_webhook(monkeypatch) -> None:
     assert job_response.json()["risk"] == "warning"
 
 
-def test_api_accepts_valid_reopen_merge_request_webhook(monkeypatch) -> None:
-    monkeypatch.delenv("GITLAB_WEBHOOK_SECRET", raising=False)
+def test_api_accepts_valid_reopen_merge_request_webhook(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("app.api.review_gitlab_merge_request", fake_triggered_review)
 
     response = client().post(
@@ -781,9 +701,7 @@ def test_api_accepts_valid_reopen_merge_request_webhook(monkeypatch) -> None:
     assert response.json()["merge_request"]["action"] == "reopen"
 
 
-def test_api_ignores_non_merge_request_webhook(monkeypatch) -> None:
-    monkeypatch.delenv("GITLAB_WEBHOOK_SECRET", raising=False)
-
+def test_api_ignores_non_merge_request_webhook() -> None:
     response = client().post(
         "/webhooks/gitlab",
         headers={"x-gitlab-event": "Push Hook"},
@@ -794,9 +712,7 @@ def test_api_ignores_non_merge_request_webhook(monkeypatch) -> None:
     assert response.json() == {"status": "ignored", "reason": "ignored_event"}
 
 
-def test_api_ignores_unsupported_merge_request_action(monkeypatch) -> None:
-    monkeypatch.delenv("GITLAB_WEBHOOK_SECRET", raising=False)
-
+def test_api_ignores_unsupported_merge_request_action() -> None:
     response = client().post(
         "/webhooks/gitlab",
         headers={"x-gitlab-event": "Merge Request Hook"},
@@ -807,7 +723,7 @@ def test_api_ignores_unsupported_merge_request_action(monkeypatch) -> None:
     assert response.json() == {"status": "ignored", "reason": "ignored_action"}
 
 
-def test_api_rejects_invalid_webhook_secret(monkeypatch) -> None:
+def test_api_rejects_invalid_webhook_secret(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GITLAB_WEBHOOK_SECRET", "expected-secret")
 
     response = client().post(
@@ -823,7 +739,7 @@ def test_api_rejects_invalid_webhook_secret(monkeypatch) -> None:
     assert response.json() == {"detail": "Invalid GitLab webhook token."}
 
 
-def test_api_accepts_valid_webhook_secret(monkeypatch) -> None:
+def test_api_accepts_valid_webhook_secret(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GITLAB_WEBHOOK_SECRET", "expected-secret")
     monkeypatch.setattr("app.api.review_gitlab_merge_request", fake_triggered_review)
 
@@ -840,10 +756,8 @@ def test_api_accepts_valid_webhook_secret(monkeypatch) -> None:
     assert response.json()["status"] == "queued"
 
 
-def test_api_reports_repository_sync_failure(monkeypatch) -> None:
-    monkeypatch.delenv("GITLAB_WEBHOOK_SECRET", raising=False)
-
-    def fail_review(*_: object, **__: object) -> FakeTriggeredReview:
+def test_api_reports_repository_sync_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail_review(*_: object, **__: object) -> GitLabTriggeredReview:
         raise GitLabRepositorySyncError("Git fetch failed.")
 
     monkeypatch.setattr("app.api.review_gitlab_merge_request", fail_review)
@@ -869,10 +783,8 @@ def test_api_reports_missing_webhook_job() -> None:
     assert response.json() == {"detail": "Webhook review job not found."}
 
 
-def test_api_creates_review_run(monkeypatch, tmp_path) -> None:
+def test_api_creates_review_run(tmp_path: Path) -> None:
     database_path = tmp_path / "history.sqlite"
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(database_path))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
 
     response = client().post("/reviews", json=review_run_payload())
 
@@ -894,10 +806,7 @@ def test_api_creates_review_run(monkeypatch, tmp_path) -> None:
     assert record.findings == []
 
 
-def test_api_create_review_run_admin_token_is_enforced(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(tmp_path / "history.sqlite"))
-    monkeypatch.setenv("MR_GUARDIAN_ADMIN_TOKEN", "expected-token")
-
+def test_api_create_review_run_admin_token_is_enforced() -> None:
     response = client().post(
         "/reviews",
         headers={"x-mr-guardian-admin-token": "wrong-token"},
@@ -908,10 +817,8 @@ def test_api_create_review_run_admin_token_is_enforced(monkeypatch, tmp_path) ->
     assert response.json() == {"detail": "Invalid MR Guardian admin token."}
 
 
-def test_api_feeds_findings_and_replaces_on_repeat(monkeypatch, tmp_path) -> None:
+def test_api_feeds_findings_and_replaces_on_repeat(tmp_path: Path) -> None:
     database_path = tmp_path / "history.sqlite"
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(database_path))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
 
     review_id = client().post("/reviews", json=review_run_payload()).json()["review_id"]
     findings = [
@@ -954,10 +861,8 @@ def test_api_feeds_findings_and_replaces_on_repeat(monkeypatch, tmp_path) -> Non
     assert [finding.rule_id for finding in record.findings] == ["RULE-1"]
 
 
-def test_api_feeds_triggered_rules(monkeypatch, tmp_path) -> None:
+def test_api_feeds_triggered_rules(tmp_path: Path) -> None:
     database_path = tmp_path / "history.sqlite"
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(database_path))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
 
     review_id = client().post("/reviews", json=review_run_payload()).json()["review_id"]
     response = client().post(
@@ -982,10 +887,8 @@ def test_api_feeds_triggered_rules(monkeypatch, tmp_path) -> None:
     assert record.triggered_rule_ids == ["RULE-1", "RULE-2"]
 
 
-def test_api_feeds_evaluations_and_replaces_on_repeat(monkeypatch, tmp_path) -> None:
+def test_api_feeds_evaluations_and_replaces_on_repeat(tmp_path: Path) -> None:
     database_path = tmp_path / "history.sqlite"
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(database_path))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
 
     review_id = client().post("/reviews", json=review_run_payload()).json()["review_id"]
     first = client().post(
@@ -1034,11 +937,7 @@ def test_api_feeds_evaluations_and_replaces_on_repeat(monkeypatch, tmp_path) -> 
     assert record.evaluations[0].triggered_rule_ids == ["RULE-9"]
 
 
-def test_api_feeds_policy_summaries(monkeypatch, tmp_path) -> None:
-    database_path = tmp_path / "history.sqlite"
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(database_path))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
-
+def test_api_feeds_policy_summaries(store: ReviewHistoryStore) -> None:
     review_id = client().post("/reviews", json=review_run_payload()).json()["review_id"]
     response = client().post(
         f"/reviews/{review_id}/policies",
@@ -1058,13 +957,12 @@ def test_api_feeds_policy_summaries(monkeypatch, tmp_path) -> None:
         "review_id": review_id,
         "policy_count": 1,
     }
+    stored = store.review_run(review_id)
+    assert stored is not None
+    assert [item.enabled_rule_count for item in stored.policy_summaries] == [12]
 
 
-def test_api_feeds_llm_metrics(monkeypatch, tmp_path) -> None:
-    database_path = tmp_path / "history.sqlite"
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(database_path))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
-
+def test_api_feeds_llm_metrics(store: ReviewHistoryStore) -> None:
     review_id = client().post("/reviews", json=review_run_payload()).json()["review_id"]
     response = client().post(
         f"/reviews/{review_id}/llm-metrics",
@@ -1088,12 +986,13 @@ def test_api_feeds_llm_metrics(monkeypatch, tmp_path) -> None:
         "review_id": review_id,
         "llm_metric_count": 1,
     }
+    stored = store.review_run(review_id)
+    assert stored is not None
+    assert [item.rule_id for item in stored.llm_metrics] == ["LLM-RULE-1"]
 
 
-def test_api_sets_llm_summary(monkeypatch, tmp_path) -> None:
+def test_api_sets_llm_summary(tmp_path: Path) -> None:
     database_path = tmp_path / "history.sqlite"
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(database_path))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
 
     review_id = client().post("/reviews", json=review_run_payload()).json()["review_id"]
     response = client().put(
@@ -1127,10 +1026,8 @@ def test_api_sets_llm_summary(monkeypatch, tmp_path) -> None:
     assert record.llm_summary.score == 88
 
 
-def test_api_sets_developer_profile(monkeypatch, tmp_path) -> None:
+def test_api_sets_developer_profile(tmp_path: Path) -> None:
     database_path = tmp_path / "history.sqlite"
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(database_path))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
 
     review_id = client().post("/reviews", json=review_run_payload()).json()["review_id"]
     response = client().put(
@@ -1164,30 +1061,21 @@ def test_api_sets_developer_profile(monkeypatch, tmp_path) -> None:
     assert record.developer_profile.lookback_days == 30
 
 
-def test_api_feed_component_reports_missing_review(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(tmp_path / "history.sqlite"))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
-
+def test_api_feed_component_reports_missing_review() -> None:
     response = client().post("/reviews/999/findings", json=[])
 
     assert response.status_code == 404
     assert response.json() == {"detail": "Review 999 was not found."}
 
 
-def test_api_feed_component_rejects_invalid_review_id(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(tmp_path / "history.sqlite"))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
-
+def test_api_feed_component_rejects_invalid_review_id() -> None:
     response = client().post("/reviews/0/findings", json=[])
 
     assert response.status_code == 400
     assert response.json() == {"detail": "Review ID must be a positive integer."}
 
 
-def test_api_feed_component_admin_token_is_enforced(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(tmp_path / "history.sqlite"))
-    monkeypatch.setenv("MR_GUARDIAN_ADMIN_TOKEN", "expected-token")
-
+def test_api_feed_component_admin_token_is_enforced() -> None:
     response = client().post(
         "/reviews/1/findings",
         headers={"x-mr-guardian-admin-token": "wrong-token"},
@@ -1198,11 +1086,7 @@ def test_api_feed_component_admin_token_is_enforced(monkeypatch, tmp_path) -> No
     assert response.json() == {"detail": "Invalid MR Guardian admin token."}
 
 
-def test_api_feed_findings_rejects_invalid_payloads(monkeypatch, tmp_path) -> None:
-    database_path = tmp_path / "history.sqlite"
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(database_path))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
-
+def test_api_feed_findings_rejects_invalid_payloads() -> None:
     review_id = client().post("/reviews", json=review_run_payload()).json()["review_id"]
     invalid_json = client().post(
         f"/reviews/{review_id}/findings",
@@ -1223,11 +1107,7 @@ def test_api_feed_findings_rejects_invalid_payloads(monkeypatch, tmp_path) -> No
     assert "Invalid findings structure" in bad_struct.json()["detail"]
 
 
-def test_api_feed_llm_summary_rejects_non_object(monkeypatch, tmp_path) -> None:
-    database_path = tmp_path / "history.sqlite"
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(database_path))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
-
+def test_api_feed_llm_summary_rejects_non_object() -> None:
     review_id = client().post("/reviews", json=review_run_payload()).json()["review_id"]
     non_object = client().put(f"/reviews/{review_id}/llm-summary", json=[])
     bad_struct = client().put(
@@ -1241,10 +1121,8 @@ def test_api_feed_llm_summary_rejects_non_object(monkeypatch, tmp_path) -> None:
     assert "Invalid LLM summary structure" in bad_struct.json()["detail"]
 
 
-def test_api_weekly_review_accepts_and_stores_phase(monkeypatch, tmp_path) -> None:
+def test_api_weekly_review_accepts_and_stores_phase(tmp_path: Path) -> None:
     database_path = tmp_path / "history.sqlite"
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(database_path))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
 
     payload = weekly_review_payload()
     payload["phase"] = "Release Candidate"
@@ -1262,10 +1140,8 @@ def test_api_weekly_review_accepts_and_stores_phase(monkeypatch, tmp_path) -> No
     assert record.phase == "Release Candidate"
 
 
-def test_api_weekly_review_phase_defaults_to_beta_phase(monkeypatch, tmp_path) -> None:
+def test_api_weekly_review_phase_defaults_to_beta_phase(tmp_path: Path) -> None:
     database_path = tmp_path / "history.sqlite"
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(database_path))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
 
     # weekly_review_payload() omits phase -> the model default applies.
     client().post("/weekly-llm-reviews/manual", json=weekly_review_payload())
@@ -1280,10 +1156,7 @@ def test_api_weekly_review_phase_defaults_to_beta_phase(monkeypatch, tmp_path) -
     assert record.phase == "Beta Phase"
 
 
-def test_api_eta_note_history_returns_recent_notes(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(tmp_path / "history.sqlite"))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
-
+def test_api_eta_note_history_returns_recent_notes() -> None:
     client().post("/dashboard/eta-note", json={"message": "First ETA."})
     client().post("/dashboard/eta-note", json={"message": "Second ETA."})
 
@@ -1294,10 +1167,8 @@ def test_api_eta_note_history_returns_recent_notes(monkeypatch, tmp_path) -> Non
     assert messages == ["Second ETA.", "First ETA."]
 
 
-def test_api_eta_note_post_appends_to_history(monkeypatch, tmp_path) -> None:
+def test_api_eta_note_post_appends_to_history(tmp_path: Path) -> None:
     database_path = tmp_path / "history.sqlite"
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(database_path))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
 
     client().post("/dashboard/eta-note", json={"message": "First ETA."})
     client().post("/dashboard/eta-note", json={"message": "Second ETA."})
@@ -1313,10 +1184,8 @@ def test_api_eta_note_post_appends_to_history(monkeypatch, tmp_path) -> None:
     assert [note.message for note in history] == ["Second ETA.", "First ETA."]
 
 
-def test_api_reset_clears_all_data(monkeypatch, tmp_path) -> None:
+def test_api_reset_clears_all_data(tmp_path: Path) -> None:
     database_path = tmp_path / "history.sqlite"
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(database_path))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
 
     client().post("/reviews", json=review_run_payload())
     client().post("/weekly-llm-reviews/manual", json=weekly_review_payload())
@@ -1344,10 +1213,7 @@ def test_api_reset_clears_all_data(monkeypatch, tmp_path) -> None:
         store.close()
 
 
-def test_api_reset_requires_confirmation(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(tmp_path / "history.sqlite"))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
-
+def test_api_reset_requires_confirmation() -> None:
     no_flag = client().post("/admin/reset", json={})
     wrong_flag = client().post("/admin/reset", json={"confirm": "yes"})
     non_object = client().post("/admin/reset", json=[])
@@ -1359,10 +1225,7 @@ def test_api_reset_requires_confirmation(monkeypatch, tmp_path) -> None:
     assert non_object.json() == {"detail": "Expected JSON object payload."}
 
 
-def test_api_reset_admin_token_is_enforced(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(tmp_path / "history.sqlite"))
-    monkeypatch.setenv("MR_GUARDIAN_ADMIN_TOKEN", "expected-token")
-
+def test_api_reset_admin_token_is_enforced() -> None:
     response = client().post(
         "/admin/reset",
         headers={"x-mr-guardian-admin-token": "wrong-token"},
@@ -1373,10 +1236,7 @@ def test_api_reset_admin_token_is_enforced(monkeypatch, tmp_path) -> None:
     assert response.json() == {"detail": "Invalid MR Guardian admin token."}
 
 
-def test_api_lists_weekly_llm_reviews(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(tmp_path / "history.sqlite"))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
-
+def test_api_lists_weekly_llm_reviews() -> None:
     older = weekly_review_payload()
     older["week_start"] = "2026-05-25"
     older["week_end"] = "2026-05-31"
@@ -1391,10 +1251,7 @@ def test_api_lists_weekly_llm_reviews(monkeypatch, tmp_path) -> None:
     assert weeks == ["2026-06-01", "2026-05-25"]
 
 
-def test_api_gets_weekly_llm_review_by_id(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(tmp_path / "history.sqlite"))
-    monkeypatch.delenv("MR_GUARDIAN_ADMIN_TOKEN", raising=False)
-
+def test_api_gets_weekly_llm_review_by_id() -> None:
     weekly_id = (
         client()
         .post(
@@ -1415,20 +1272,73 @@ def test_api_gets_weekly_llm_review_by_id(monkeypatch, tmp_path) -> None:
 
 
 def client() -> TestClient:
-    return TestClient(app)
+    """Return a client that sends the valid admin token unless a test overrides it."""
+    return TestClient(app, headers={"x-mr-guardian-admin-token": ADMIN_TOKEN})
 
 
-class FakeTriggeredReview:
-    review_id = 7
-    risk = "warning"
+@pytest.mark.parametrize("supplied_token", [None, "", "any-token"])
+@pytest.mark.parametrize(("method", "path"), ADMIN_ROUTES)
+def test_api_admin_routes_refuse_when_token_not_configured(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    method: str,
+    path: str,
+    supplied_token: str | None,
+) -> None:
+    database_path = tmp_path / "history.sqlite"
+    # Empty rather than unset, so a developer's local .env cannot supply a token.
+    monkeypatch.setenv("MR_GUARDIAN_ADMIN_TOKEN", "")
+    headers = {} if supplied_token is None else {"x-mr-guardian-admin-token": supplied_token}
+
+    response = TestClient(app).request(method, path, headers=headers, json={"confirm": True})
+
+    assert response.status_code == 503
+    assert "MR_GUARDIAN_ADMIN_TOKEN" in response.json()["detail"]
+    assert not database_path.exists()
+
+
+@pytest.mark.parametrize("supplied_token", [None, "wrong-token"])
+@pytest.mark.parametrize(("method", "path"), ADMIN_ROUTES)
+def test_api_admin_routes_reject_missing_or_wrong_token(
+    tmp_path: Path, method: str, path: str, supplied_token: str | None
+) -> None:
+    database_path = tmp_path / "history.sqlite"
+    headers = {} if supplied_token is None else {"x-mr-guardian-admin-token": supplied_token}
+
+    response = TestClient(app).request(method, path, headers=headers, json={"confirm": True})
+
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Invalid MR Guardian admin token."}
+    assert not database_path.exists()
+
+
+def test_api_manual_review_accepts_right_admin_token() -> None:
+    response = TestClient(app).post(
+        "/reviews/manual",
+        headers={"X-MR-Guardian-Admin-Token": ADMIN_TOKEN},
+        json=manual_review_payload(),
+    )
+
+    assert response.status_code == 201
+    assert response.json()["status"] == "stored"
+
+
+def test_api_reset_accepts_right_admin_token() -> None:
+    response = TestClient(app).post(
+        "/admin/reset",
+        headers={"X-MR-Guardian-Admin-Token": ADMIN_TOKEN},
+        json={"confirm": True},
+    )
+
+    assert response.status_code == 200
 
 
 def fake_triggered_review(
     merge_request: GitLabMergeRequestWebhook,
     **_: object,
-) -> FakeTriggeredReview:
+) -> GitLabTriggeredReview:
     assert merge_request.target_branch == "main"
-    return FakeTriggeredReview()
+    return GitLabTriggeredReview(review_id=7, risk="warning")
 
 
 def sync_bundle() -> dict[str, Any]:
@@ -1449,10 +1359,8 @@ def test_api_returns_sync_schema() -> None:
     assert "reviews" in body["properties"]
 
 
-def test_api_sync_inserts_then_is_idempotent(monkeypatch, tmp_path) -> None:
+def test_api_sync_inserts_then_is_idempotent(tmp_path: Path) -> None:
     database_path = tmp_path / "history.sqlite"
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(database_path))
-    monkeypatch.setenv("MR_GUARDIAN_ADMIN_TOKEN", "")
 
     bundle = sync_bundle()
 
@@ -1484,10 +1392,8 @@ def test_api_sync_inserts_then_is_idempotent(monkeypatch, tmp_path) -> None:
         store.close()
 
 
-def test_api_sync_updates_changed_row_in_place(monkeypatch, tmp_path) -> None:
+def test_api_sync_updates_changed_row_in_place(tmp_path: Path) -> None:
     database_path = tmp_path / "history.sqlite"
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(database_path))
-    monkeypatch.setenv("MR_GUARDIAN_ADMIN_TOKEN", "")
 
     client().post("/admin/sync", json={"weekly": [weekly_review_payload()]})
 
@@ -1509,10 +1415,7 @@ def test_api_sync_updates_changed_row_in_place(monkeypatch, tmp_path) -> None:
         store.close()
 
 
-def test_api_sync_admin_token_is_enforced(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(tmp_path / "history.sqlite"))
-    monkeypatch.setenv("MR_GUARDIAN_ADMIN_TOKEN", "expected-token")
-
+def test_api_sync_admin_token_is_enforced() -> None:
     response = client().post(
         "/admin/sync",
         headers={"x-mr-guardian-admin-token": "wrong-token"},
@@ -1523,10 +1426,7 @@ def test_api_sync_admin_token_is_enforced(monkeypatch, tmp_path) -> None:
     assert response.json() == {"detail": "Invalid MR Guardian admin token."}
 
 
-def test_api_sync_rejects_non_object_payload(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("MR_GUARDIAN_HISTORY_DB_PATH", str(tmp_path / "history.sqlite"))
-    monkeypatch.setenv("MR_GUARDIAN_ADMIN_TOKEN", "")
-
+def test_api_sync_rejects_non_object_payload() -> None:
     response = client().post("/admin/sync", json=[])
 
     assert response.status_code == 400

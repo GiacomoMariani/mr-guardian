@@ -57,22 +57,7 @@ def make_review_result(
     llm_metrics: list[LlmRuleMetric] | None = None,
     llm_summary: LlmReviewSummary | None = None,
 ) -> ReviewResult:
-    counts = FindingCounts(
-        blocking=sum(1 for finding in findings if finding.severity == "blocking"),
-        high=sum(1 for finding in findings if finding.severity == "high"),
-        warning=sum(1 for finding in findings if finding.severity == "warning"),
-        info=sum(1 for finding in findings if finding.severity == "info"),
-    )
-    if counts.blocking:
-        risk = "blocking"
-    elif counts.high:
-        risk = "high"
-    elif counts.warning:
-        risk = "warning"
-    elif counts.info:
-        risk = "info"
-    else:
-        risk = "none"
+    counts = FindingCounts.from_findings(findings)
 
     return ReviewResult(
         base_ref="main",
@@ -84,7 +69,7 @@ def make_review_result(
                 enabled_rule_count=2,
                 disabled_rule_count=1,
                 engine_result=EngineReviewResult(
-                    risk=risk,
+                    risk=counts.risk,
                     findings=list(findings),
                     counts=counts,
                     llm_metrics=llm_metrics or [],
@@ -94,7 +79,7 @@ def make_review_result(
         developer_id="Test User",
         review_input=make_review_input(),
         engine_result=EngineReviewResult(
-            risk=risk,
+            risk=counts.risk,
             findings=list(findings),
             counts=counts,
             llm_metrics=llm_metrics or [],

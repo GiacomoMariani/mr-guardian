@@ -1,0 +1,276 @@
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:var(--sans);color:var(--ink);background:var(--paper);
+  line-height:1.55;padding:32px 16px 56px}
+.sheet{max-width:860px;margin:0 auto;background:var(--card);
+  border:1px solid var(--line);border-radius:14px;overflow:hidden;
+  box-shadow:0 1px 0 rgba(255,255,255,.08) inset,
+    0 24px 60px -28px rgba(26,29,33,.38)}
+header{padding:30px 38px 26px;border-bottom:1px solid var(--line);
+  display:flex;justify-content:space-between;align-items:flex-start;
+  gap:24px;flex-wrap:wrap;background:var(--card)}
+.brand{display:flex;align-items:center;gap:13px}
+.shield{width:38px;height:42px;flex:none;background:var(--ink);
+  clip-path:polygon(50% 0,100% 18%,100% 62%,50% 100%,0 62%,0 18%);
+  display:grid;place-items:center;color:var(--card);font-family:var(--mono);
+  font-weight:600;font-size:18px}
+.brand h1{font-family:var(--display);font-size:25px;font-weight:600;line-height:1.1}
+.sub{font-family:var(--mono);font-size:11px;color:var(--ink-faint);
+  letter-spacing:.08em;text-transform:uppercase;margin-top:3px}
+.meta{font-family:var(--mono);font-size:12px;color:var(--ink-soft);
+  text-align:right;line-height:1.9}.meta b{color:var(--ink)}
+.verdict{padding:22px 38px;display:flex;align-items:center;gap:18px;
+  border-bottom:1px solid var(--line)}
+.verdict.blocked{background:var(--block-bg);border-color:var(--block-line)}
+.verdict.needs-review{background:var(--warn-bg);border-color:var(--warn-line)}
+.verdict.passed{background:var(--pass-bg);border-color:var(--pass-line)}
+.dot{width:13px;height:13px;border-radius:50%;flex:none}.blocked .dot{background:var(--block)}
+.needs-review .dot{background:var(--warn)}.passed .dot{background:var(--pass)}
+.v-text{flex:1}.v-label{font-family:var(--mono);font-size:11px;letter-spacing:.12em;
+  text-transform:uppercase;font-weight:600}.blocked .v-label{color:var(--block)}
+.needs-review .v-label{color:var(--warn)}.passed .v-label{color:var(--pass)}
+.v-headline{font-family:var(--display);font-size:22px;font-weight:600;margin-top:1px}
+.v-tag{font-family:var(--mono);font-size:12px;font-weight:600;color:var(--card);
+  padding:7px 14px;border-radius:999px;letter-spacing:.05em}
+.blocked .v-tag{background:var(--block)}.needs-review .v-tag{background:var(--warn)}
+.passed .v-tag{background:var(--pass)}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);border-bottom:1px solid var(--line)}
+.stat{padding:20px 22px;border-right:1px solid var(--line)}.stat:last-child{border-right:0}
+.n{font-family:var(--display);font-size:34px;font-weight:600;line-height:1}
+.l{font-family:var(--mono);font-size:11px;letter-spacing:.08em;text-transform:uppercase;
+  color:var(--ink-faint);margin-top:7px}.stat.block .n{color:var(--block)}
+.stat.warn .n{color:var(--warn)}.stat.info .n{color:var(--info)}
+.stat.muted .n{color:var(--ink-soft)}
+.diffline{padding:11px 38px;font-family:var(--mono);font-size:12px;
+  color:var(--ink-soft);border-bottom:1px solid var(--line);background:#fbf9f3}
+.diffline b{color:var(--ink)}main{padding:34px 38px 8px}section{margin-bottom:38px}
+.s-head{display:flex;align-items:baseline;gap:12px;margin-bottom:16px}
+.s-head h2{font-family:var(--display);font-size:18px;font-weight:600}
+.rule-tag{margin-left:auto;font-family:var(--mono);font-size:11px;color:var(--ink-faint);
+  border:1px solid var(--line-strong);padding:3px 9px;border-radius:6px}
+.lede{color:var(--ink-soft);font-size:14.5px;margin-bottom:18px;max-width:62ch}
+.check{list-style:none;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.check li{display:flex;align-items:center;gap:14px;padding:13px 16px;
+  border-bottom:1px solid var(--line);font-size:14px}.check li:last-child{border-bottom:0}
+.mk{width:22px;height:22px;border-radius:6px;flex:none;display:grid;place-items:center;
+  font-family:var(--mono);font-weight:600;font-size:13px;color:var(--card)}
+.x .mk{background:var(--block)}.w .mk{background:var(--warn)}
+.name{font-weight:500}.code{margin-left:auto;font-family:var(--mono);
+  font-size:11.5px;color:var(--ink-faint)}
+.sev{font-family:var(--mono);font-size:10px;font-weight:600;letter-spacing:.06em;
+  text-transform:uppercase;padding:3px 8px;border-radius:5px}
+.x .sev{color:var(--block);background:var(--block-bg);border:1px solid var(--block-line)}
+.w .sev{color:var(--warn);background:var(--warn-bg);border:1px solid var(--warn-line)}
+.callout{border:1px solid var(--info-line);background:var(--info-bg);border-radius:10px;
+  padding:18px 20px;display:flex;gap:15px}
+.ic{width:26px;height:26px;border-radius:50%;flex:none;background:var(--info);
+  color:var(--card);display:grid;place-items:center;font-family:var(--display);font-weight:600}
+.callout p{font-size:14px;color:#2a4258}.callout p b{color:var(--info)}
+.skipped{margin-top:12px;display:flex;flex-wrap:wrap;gap:7px}
+.skipped span{font-family:var(--mono);font-size:11px;color:var(--info);background:#fff;
+  border:1px solid var(--info-line);padding:4px 9px;border-radius:6px}
+table{width:100%;border-collapse:collapse;font-size:13.5px}
+thead th{text-align:left;font-family:var(--mono);font-size:10.5px;letter-spacing:.08em;
+  text-transform:uppercase;color:var(--ink-faint);font-weight:600;padding:0 12px 9px;
+  border-bottom:1px solid var(--line-strong)}
+tbody td{padding:12px;border-bottom:1px solid var(--line);vertical-align:top}
+tbody tr:last-child td{border-bottom:0}.rid{font-family:var(--mono);font-size:12.5px;
+  font-weight:500}.sevcol{white-space:nowrap}
+.pill{font-family:var(--mono);font-size:10px;font-weight:600;letter-spacing:.05em;
+  text-transform:uppercase;padding:3px 9px;border-radius:999px;display:inline-block}
+.pill.block{color:var(--block);background:var(--block-bg);border:1px solid var(--block-line)}
+.pill.warn{color:var(--warn);background:var(--warn-bg);border:1px solid var(--warn-line)}
+.pill.info{color:var(--info);background:var(--info-bg);border:1px solid var(--info-line)}
+.pill.pass{color:var(--pass);background:var(--pass-bg);border:1px solid var(--pass-line)}
+.type{font-family:var(--mono);font-size:11px;color:var(--ink-faint)}
+footer{padding:22px 38px 30px;border-top:1px solid var(--line);background:#fbf9f3;
+  display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap;
+  font-family:var(--mono);font-size:11.5px;color:var(--ink-faint)}
+footer b{color:var(--ink-soft);font-weight:600}.pol{line-height:1.9}.right{text-align:right}
+@media(max-width:680px){body{padding:18px 10px 50px}header,.verdict,main,footer,
+  .diffline{padding-left:22px;padding-right:22px}.stats{grid-template-columns:repeat(2,1fr)}
+  .stat:nth-child(2){border-right:0}.n{font-size:28px}.meta{text-align:left}}
+
+body {
+  background:
+    radial-gradient(circle at 12% -5%, var(--surface-3) 0%, transparent 42%),
+    var(--paper);
+  color: var(--ink);
+  font-family: var(--mg-sans);
+}
+
+.sheet {
+  background: var(--surface);
+  border-color: var(--line);
+  border-radius: 10px;
+  box-shadow: 0 1px 0 var(--inner-shadow) inset, var(--shadow-md);
+}
+
+header {
+  background: var(--surface);
+}
+
+.brand h1,
+.v-headline,
+.n,
+.s-head h2 {
+  letter-spacing: 0;
+}
+
+.diffline,
+footer {
+  background: var(--surface-2s);
+}
+
+.callout p {
+  color: var(--ink-2);
+}
+
+.skipped span {
+  background: var(--surface);
+}
+
+thead th {
+  background: var(--surface-2s);
+  padding-top: 10px;
+}
+
+body.mg-embedded {
+  padding: 6px 10px 6px;
+}
+
+/* Embedded in the dashboard the report reads as a flush panel, not a floating document. */
+body.mg-embedded .sheet {
+  max-width: none;
+  box-shadow: 0 1px 0 var(--inner-shadow) inset;
+}
+
+/* Expandable finding rows — clicking a row reveals the rule's policy description
+   (and LLM prompt) in a detail row, so the report carries that context inline and
+   needs no separate "policies triggered" list. */
+tr.frow[data-expandable] {
+  cursor: pointer;
+}
+/* Make the affordance obvious: the rule reads like a link and the whole row
+   highlights on hover / while open. */
+tr.frow[data-expandable] .rid {
+  border-bottom: 1px dotted var(--ink-2);
+  padding-bottom: 1px;
+}
+tr.frow[data-expandable]:hover,
+tr.frow.open {
+  background: var(--surface-2s);
+}
+tr.frow[data-expandable]:hover .rid {
+  border-bottom-style: solid;
+  border-bottom-color: var(--ink);
+}
+tr.fdetail {
+  display: none;
+}
+tr.frow.open + tr.fdetail {
+  display: table-row;
+}
+tr.fdetail > td {
+  padding-top: 0;
+}
+.fd-body {
+  padding: 2px 2px 12px 2px;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.fd-desc {
+  margin: 0;
+}
+.fd-prompt {
+  margin-top: 10px;
+}
+.fd-plabel {
+  display: block;
+  margin-bottom: 5px;
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.fd-prompt pre {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2s);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--ink-2);
+}
+
+/* The developer name links through to their detail view. It opens in a new tab —
+   the report iframe's sandbox blocks in-place navigation. */
+.dev-link {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-thickness: 1px;
+}
+.dev-link:hover {
+  text-decoration-thickness: 2px;
+}
+
+/* Short LLM-written summary under the outcome band — labelled so it reads as the agent's
+   take, distinct from the deterministic findings table. */
+.llm-note {
+  padding: 13px 18px 15px;
+  background: var(--surface-2s);
+  border-bottom: 1px solid var(--line);
+}
+.llm-note-label {
+  margin-bottom: 5px;
+  color: var(--info);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.llm-note-text {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+/* Paths and quoted source lines have no spaces to break at. */
+tbody td {
+  overflow-wrap: anywhere;
+}
+
+/* Type holds one short word: never split it. */
+tbody td:nth-child(4) {
+  overflow-wrap: normal;
+}
+
+/* An expandable rule ID is a real button, so Tab, Enter and Space work without extra script. */
+tr.frow[data-expandable] button.rid {
+  border: 0;
+  text-align: left;
+  text-decoration: underline dotted;
+  text-underline-offset: 4px;
+}
+
+button.rid {
+  color: inherit;
+  line-height: inherit;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: inherit;
+  cursor: pointer;
+}
+@media print {
+  tr.fdetail {
+    display: table-row;
+  }
+}

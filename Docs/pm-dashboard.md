@@ -1,10 +1,14 @@
 # PM Dashboard View
 
-The PM dashboard view summarizes review history in terms of delivery status
-rather than raw merge request details.
+The PM dashboard view, the **Delivery Health** tab, summarizes review history in
+terms of delivery status rather than raw merge request details. Below the status it
+shows the [ETA note](api-eta-note.md) and the [weekly review](weekly-llm-review.md).
 
 It groups stored reviews by `ticket_key` and treats the latest review for each
 ticket as the current state.
+
+The view covers the last 30 days. When the newest review is older than that, it covers
+the 30 days up to the newest review, and the label shows that date.
 
 ## Status Model
 
@@ -14,34 +18,15 @@ ticket as the current state.
 | `pass_with_warnings` | `warning` or `info` |
 | `pass` | `none` |
 
-Reviews without a ticket key are counted as unlinked reviews and excluded from
-ticket pass/fail totals.
+Reviews without a ticket key do not count, except on the token card, which adds up
+the AI calls of all merge request reviews in the window. Weekly and developer reviews
+show their own tokens and cost.
 
-Pass rate is the percentage of ticket-linked tickets that are not currently
-failing: `pass` plus `pass_with_warnings`.
+Pass rate is the percentage of tickets that are not currently failing: `pass` plus
+`pass_with_warnings`.
 
-## Approved Or Observed
+A ticket can be approved and still count as failing: approval is a separate decision. The
+[lead view](lead-dashboard.md) shows for every ticket whether it is approved.
 
-Each ticket also has a delivery state:
-
-| State | Meaning |
-|---|---|
-| `Approved` | One stored review for that ticket has been marked final. |
-| `Observed` | No final review has been marked yet. |
-
-Approved/Observed is separate from pass/fail risk. A ticket can still display a
-failing latest risk if the latest review is blocking or high-risk. Marking a
-review final is intentionally API-only; the dashboard reads the state but does
-not mutate it.
-
-For approved tickets, the displayed date is the final review timestamp. For
-observed tickets, the displayed date remains the latest review timestamp as a
-local approximation until explicit deployment or merge events are persisted.
-
-## Blockers
-
-Recurring blockers are rules that appear in blocking or high-risk review runs
-across more than one ticket or more than one review run.
-
-The PM view intentionally stays concise. Detailed findings remain available in
-the stored review report section.
+The PM view intentionally stays concise. The full report of a review, with its findings, is on
+the **Agent Review** tab.

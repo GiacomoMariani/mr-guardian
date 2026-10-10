@@ -1,12 +1,9 @@
 """Shared visual design helpers for MR Guardian HTML surfaces."""
 
-from __future__ import annotations
-
 from base64 import b64encode
-from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from functools import lru_cache
-from html import escape
+from importlib.resources import files
 from pathlib import Path
 from typing import Literal
 
@@ -130,51 +127,20 @@ def palette_for_theme(theme: DesignTheme) -> DesignPalette:
     return LIGHT_PALETTE
 
 
-def design_system_css(theme: DesignTheme, *, include_fonts: bool = True) -> str:
+def design_system_css(theme: DesignTheme) -> str:
     """Return reusable CSS from the standalone MR Guardian design."""
-    css_parts = [
-        font_face_css() if include_fonts else "",
-        css_variable_block(theme),
-        primitives_css(),
-    ]
-    return "\n".join(part for part in css_parts if part)
+    return "\n".join((font_face_css(), css_variable_block(theme), primitives_css()))
 
 
 def css_variable_block(theme: DesignTheme, *, selector: str = ":root") -> str:
     """Return CSS variables for one visual theme."""
-    palette = palette_for_theme(theme)
+    variables = "\n".join(
+        f"  --{name.removesuffix('_color').replace('_', '-')}: {value};"
+        for name, value in asdict(palette_for_theme(theme)).items()
+    )
     return f"""
 {selector} {{
-  --paper: {palette.paper};
-  --surface: {palette.surface};
-  --surface-2: {palette.surface_2};
-  --surface-2s: {palette.surface_2s};
-  --surface-3: {palette.surface_3};
-  --ink: {palette.ink};
-  --ink-2: {palette.ink_2};
-  --ink-3: {palette.ink_3};
-  --line: {palette.line};
-  --line-2: {palette.line_2};
-  --line-strong: {palette.line_strong};
-  --block: {palette.block};
-  --block-bg: {palette.block_bg};
-  --block-line: {palette.block_line};
-  --warn: {palette.warn};
-  --warn-bg: {palette.warn_bg};
-  --warn-line: {palette.warn_line};
-  --info: {palette.info};
-  --info-bg: {palette.info_bg};
-  --info-line: {palette.info_line};
-  --pass: {palette.pass_color};
-  --pass-bg: {palette.pass_bg};
-  --pass-line: {palette.pass_line};
-  --accent: {palette.accent};
-  --accent-bg: {palette.accent_bg};
-  --accent-ink: {palette.accent_ink};
-  --shadow-sm: {palette.shadow_sm};
-  --shadow-md: {palette.shadow_md};
-  --grid-line: {palette.grid_line};
-  --inner-shadow: {palette.inner_shadow};
+{variables}
 
   --ink-soft: var(--ink-2);
   --ink-faint: var(--ink-3);
@@ -208,163 +174,8 @@ def css_variable_block(theme: DesignTheme, *, selector: str = ":root") -> str:
 
 
 def primitives_css() -> str:
-    """Return reusable HTML primitives aligned with the standalone design."""
-    return """
-* { box-sizing: border-box; }
-
-.mg-mono {
-  font-family: var(--mg-mono);
-  font-feature-settings: "tnum" 1;
-}
-
-.mg-label {
-  color: var(--ink-3);
-  font-family: var(--mg-mono);
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: .11em;
-  text-transform: uppercase;
-}
-
-.mg-display {
-  font-family: var(--mg-display);
-  font-variant-numeric: tabular-nums;
-  font-weight: 800;
-  letter-spacing: 0;
-}
-
-.mg-shell {
-  margin: 0 auto;
-  max-width: 1320px;
-  padding-left: 28px;
-  padding-right: 28px;
-}
-
-.mg-card {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  box-shadow: var(--shadow-sm);
-}
-
-.mg-status-pill {
-  border-radius: 999px;
-  display: inline-block;
-  font-family: var(--mg-mono);
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: .05em;
-  padding: 3px 9px;
-  text-transform: uppercase;
-}
-
-.mg-status-pill.blocking {
-  background: var(--block-bg);
-  border: 1px solid var(--block-line);
-  color: var(--block);
-}
-
-.mg-status-pill.warning,
-.mg-status-pill.high {
-  background: var(--warn-bg);
-  border: 1px solid var(--warn-line);
-  color: var(--warn);
-}
-
-.mg-status-pill.info {
-  background: var(--info-bg);
-  border: 1px solid var(--info-line);
-  color: var(--info);
-}
-
-.mg-status-pill.none,
-.mg-status-pill.pass {
-  background: var(--pass-bg);
-  border: 1px solid var(--pass-line);
-  color: var(--pass);
-}
-
-.mg-data-table {
-  border-collapse: collapse;
-  font-size: 13px;
-  width: 100%;
-}
-
-.mg-data-table thead th {
-  background: var(--surface-2s);
-  border-bottom: 1px solid var(--line);
-  color: var(--ink-3);
-  font-family: var(--mg-mono);
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: .08em;
-  padding: 10px 14px;
-  text-align: left;
-  text-transform: uppercase;
-  white-space: nowrap;
-}
-
-.mg-data-table tbody td {
-  border-bottom: 1px solid var(--line);
-  padding: 11px 14px;
-  vertical-align: middle;
-}
-
-.mg-data-table tbody tr:last-child td {
-  border-bottom: 0;
-}
-
-.mg-data-table tbody tr.row-hover:hover {
-  background: var(--surface-2s);
-}
-
-.mg-data-table tbody tr[data-active="true"] {
-  background: var(--accent-bg);
-}
-
-.mg-data-table tbody tr[data-active="true"] td:first-child {
-  box-shadow: inset 3px 0 0 var(--accent);
-}
-
-.mg-empty-state {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  color: var(--ink-2);
-  font-size: 13px;
-  padding: 18px 20px;
-}
-"""
-
-
-def render_data_table(
-    headers: Sequence[str],
-    rows: Sequence[Sequence[str]],
-    *,
-    empty_message: str = "No rows to display.",
-    active_row_index: int | None = None,
-) -> str:
-    """Render an escaped HTML table using the shared design classes."""
-    if not rows:
-        return f'<div class="mg-empty-state">{_html(empty_message)}</div>'
-
-    header_html = "".join(f"<th>{_html(header)}</th>" for header in headers)
-    row_html = "\n".join(
-        _render_table_row(row, is_active=index == active_row_index)
-        for index, row in enumerate(rows)
-    )
-    return (
-        '<table class="mg-data-table">'
-        f"<thead><tr>{header_html}</tr></thead>"
-        f"<tbody>{row_html}</tbody>"
-        "</table>"
-    )
-
-
-def _render_table_row(row: Sequence[str], *, is_active: bool) -> str:
-    active_attribute = ' data-active="true"' if is_active else ""
-    cells = "".join(f"<td>{_html(cell)}</td>" for cell in row)
-    return f'<tr class="row-hover"{active_attribute}>{cells}</tr>'
+    """Return the styles of the status pill and of the empty state."""
+    return _asset_text("primitives.css")
 
 
 @lru_cache(maxsize=1)
@@ -399,5 +210,8 @@ def _font_data_url(filename: str) -> str:
     return f"data:font/woff2;base64,{encoded}"
 
 
-def _html(value: str) -> str:
-    return escape(value, quote=True)
+def _asset_text(name: str) -> str:
+    """Read a stylesheet shipped with the package."""
+    return (
+        files("mr_guardian.reporting").joinpath("assets").joinpath(name).read_text(encoding="utf-8")
+    )

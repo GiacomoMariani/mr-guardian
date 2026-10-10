@@ -6,7 +6,13 @@ from mr_guardian.core.review import ReviewRequest, review_merge_request
 from mr_guardian.models.policy import Policy
 from mr_guardian.models.review import EngineReviewResult, Finding, FindingCounts
 from mr_guardian.models.review_input import ReviewInput
-from mr_guardian.summarizer_ai import LlmReviewSummaryOutput, ReviewSummaryInput
+from mr_guardian.rules import RuleRegistry
+from mr_guardian.summarizer_ai import (
+    LlmAnswer,
+    LlmReviewSummaryOutput,
+    LlmRuleRunner,
+    ReviewSummaryInput,
+)
 
 
 def test_review_merge_request_passes_metadata_to_engine(
@@ -31,9 +37,9 @@ def test_review_merge_request_passes_metadata_to_engine(
         *,
         policy: Policy,
         review_input: ReviewInput,
-        rule_registry,
-        llm_rule_runner,
-        repo_root=None,
+        rule_registry: RuleRegistry,
+        llm_rule_runner: LlmRuleRunner,
+        repo_root: Path | None = None,
     ) -> EngineReviewResult:
         nonlocal captured_review_input
         captured_review_input = review_input
@@ -81,9 +87,9 @@ def test_review_merge_request_passes_review_scope_to_review_input(
         *,
         policy: Policy,
         review_input: ReviewInput,
-        rule_registry,
-        llm_rule_runner,
-        repo_root=None,
+        rule_registry: RuleRegistry,
+        llm_rule_runner: LlmRuleRunner,
+        repo_root: Path | None = None,
     ) -> EngineReviewResult:
         assert review_input.review_scope == "gitlab-webhook"
         return EngineReviewResult(risk="none", findings=[], counts=FindingCounts())
@@ -123,9 +129,9 @@ def test_review_merge_request_combines_multiple_policy_results(
         *,
         policy: Policy,
         review_input: ReviewInput,
-        rule_registry,
-        llm_rule_runner,
-        repo_root=None,
+        rule_registry: RuleRegistry,
+        llm_rule_runner: LlmRuleRunner,
+        repo_root: Path | None = None,
     ) -> EngineReviewResult:
         finding = Finding(
             rule_id=f"POLICY-{policy.version}",
@@ -180,28 +186,24 @@ def test_review_merge_request_attaches_llm_summary_without_changing_review_resul
         def model_name(self) -> str:
             return "test-model"
 
-        @property
-        def last_token_usage(self):
-            return None
-
         def summarize(
             self,
             *,
             review: ReviewSummaryInput,
             max_chars: int,
-        ) -> LlmReviewSummaryOutput:
+        ) -> LlmAnswer[LlmReviewSummaryOutput]:
             nonlocal captured_summary_input
             captured_summary_input = review
             assert max_chars == 200
-            return LlmReviewSummaryOutput(summary="Review summary.", score=84)
+            return LlmAnswer(LlmReviewSummaryOutput(summary="Review summary.", score=84))
 
     def fake_run_review(
         *,
         policy: Policy,
         review_input: ReviewInput,
-        rule_registry,
-        llm_rule_runner,
-        repo_root=None,
+        rule_registry: RuleRegistry,
+        llm_rule_runner: LlmRuleRunner,
+        repo_root: Path | None = None,
     ) -> EngineReviewResult:
         finding = Finding(
             rule_id="PYTHON-PRINT-001",
@@ -261,25 +263,21 @@ def test_review_merge_request_records_llm_summary_failure(
         def model_name(self) -> str:
             return "test-model"
 
-        @property
-        def last_token_usage(self):
-            return None
-
         def summarize(
             self,
             *,
             review: ReviewSummaryInput,
             max_chars: int,
-        ) -> LlmReviewSummaryOutput:
+        ) -> LlmAnswer[LlmReviewSummaryOutput]:
             raise RuntimeError("summary failed")
 
     def fake_run_review(
         *,
         policy: Policy,
         review_input: ReviewInput,
-        rule_registry,
-        llm_rule_runner,
-        repo_root=None,
+        rule_registry: RuleRegistry,
+        llm_rule_runner: LlmRuleRunner,
+        repo_root: Path | None = None,
     ) -> EngineReviewResult:
         return EngineReviewResult(risk="none", findings=[], counts=FindingCounts())
 
@@ -318,9 +316,9 @@ def test_review_merge_request_uses_packaged_default_policies_when_repo_defaults_
         *,
         policy: Policy,
         review_input: ReviewInput,
-        rule_registry,
-        llm_rule_runner,
-        repo_root=None,
+        rule_registry: RuleRegistry,
+        llm_rule_runner: LlmRuleRunner,
+        repo_root: Path | None = None,
     ) -> EngineReviewResult:
         return EngineReviewResult(risk="none", findings=[], counts=FindingCounts())
 

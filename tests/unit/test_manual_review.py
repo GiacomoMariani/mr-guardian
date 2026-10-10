@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from mr_guardian.core.manual_review import (
+    ManualReviewError,
     ManualReviewJsonError,
     ManualReviewValidationError,
     load_manual_review_payload,
@@ -92,6 +93,13 @@ def test_loads_valid_manual_review_json(tmp_path: Path) -> None:
     assert payload.findings[0].file_path == Path("mr_guardian/example.py")
 
 
+def test_a_file_saved_by_a_windows_editor_is_read(tmp_path: Path) -> None:
+    path = tmp_path / "manual-review.json"
+    path.write_text(json.dumps(valid_payload()), encoding="utf-8-sig")  # with a byte-order mark
+
+    assert load_manual_review_payload(path).mr_id == "42"
+
+
 def test_recomputes_counts_and_triggered_rules_from_findings(tmp_path: Path) -> None:
     payload = load_manual_review_payload(write_payload(tmp_path, valid_payload()))
 
@@ -166,3 +174,51 @@ def test_rejects_inconsistent_evaluation_summaries(tmp_path: Path) -> None:
 
     with pytest.raises(ManualReviewValidationError, match="triggered_rule_ids"):
         load_manual_review_payload(write_payload(tmp_path, payload))
+
+
+CLEAN = {"blocking": 0, "high": 0, "warning": 0, "info": 0}
+
+
+def evaluation(dimension: str, **changes: object) -> dict[str, object]:
+    unchanged = {"risk": "none", "counts": CLEAN, "triggered_rule_ids": []}
+    return {"evaluation": dimension} | unchanged | changes
+
+
+@pytest.mark.parametrize(
+    ("evaluations", "message"),
+    [
+        ([evaluation("coding")], "must include exactly these dimensions: coding, mr_structure"),
+        ([evaluation("coding")] * 2, "Duplicate manual review evaluation 'coding'"),
+        ([evaluation("coding", risk="high")], "'coding' risk 'high' does not match .* 'none'"),
+        ([evaluation("coding", counts=CLEAN | {"info": 1})], "'coding' counts do not match"),
+        ([evaluation("coding", triggered_rule_ids=["R"])], "'coding' triggered_rule_ids do not"),
+    ],
+)
+def test_the_evaluations_must_follow_from_the_findings(
+    tmp_path: Path, evaluations: list[dict[str, object]], message: str
+) -> None:
+    if evaluations != [evaluation("coding")] and len(evaluations) == 1:
+        evaluations = [*evaluations, evaluation("mr_structure")]
+    payload = valid_payload() | {"risk": "none", "findings": [], "evaluations": evaluations}
+
+    with pytest.raises(ManualReviewValidationError, match=message):
+        load_manual_review_payload(write_payload(tmp_path, payload))
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (b"[]", "expected a JSON object"),
+        (b'{"title": "\xff"}', "could not be read as UTF-8 text"),
+        pytest.param(b"[" * 200_000, "Invalid JSON", id="deeply nested"),
+        pytest.param(b'{"mr_id": %s}' % (b"9" * 5000), "Invalid JSON", id="a huge number"),
+        (rb'{"title": "\ud83c"}', "a text holds half an emoji"),
+    ],
+)
+def test_a_file_that_holds_no_review_is_explained(
+    tmp_path: Path, content: bytes, message: str
+) -> None:
+    (tmp_path / "review.json").write_bytes(content)
+
+    with pytest.raises(ManualReviewError, match=message):
+        load_manual_review_payload(tmp_path / "review.json")

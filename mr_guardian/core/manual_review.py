@@ -1,24 +1,25 @@
 """Manual review submission and validation."""
 
 import json
-from datetime import datetime
-from json import JSONDecodeError
+import re
 from pathlib import Path
-from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
-from mr_guardian.core.engine import calculate_risk, count_findings
 from mr_guardian.core.review_score import calculate_review_score_from_counts
-from mr_guardian.core.ticket_keys import extract_ticket_key_from_title
+from mr_guardian.core.ticket_keys import DEFAULT_TITLE_PATTERN, extract_ticket_key_from_title
 from mr_guardian.models.history import ReviewRunCreate, ReviewRunRecord
+from mr_guardian.models.policy import PolicyVersion
 from mr_guardian.models.review import (
     EVALUATION_ORDER,
+    Count,
     Finding,
+    FindingCounts,
     ReviewEvaluation,
     RiskLevel,
     summarize_review_evaluations,
 )
+from mr_guardian.models.timestamps import UtcDatetime
 from mr_guardian.storage import ReviewHistoryStore
 
 
@@ -43,16 +44,16 @@ class ManualReviewPayload(BaseModel):
     branch_name: str
     title: str = ""
     developer_id: str = "unknown"
-    policy_version: int = Field(ge=0)
+    policy_version: PolicyVersion
     risk: RiskLevel
     findings: list[Finding]
     evaluations: list[ReviewEvaluation]
-    changed_file_count: int = Field(ge=0)
-    changed_line_count: int = Field(ge=0)
+    changed_file_count: Count
+    changed_line_count: Count
     generated_review_report: str
     mr_id: str | None = None
     commit_sha: str | None = None
-    timestamp: datetime | None = None
+    timestamp: UtcDatetime | None = None
 
     @field_validator("review_scope", "branch_name", "developer_id", "generated_review_report")
     @classmethod
@@ -68,8 +69,15 @@ def load_manual_review_payload(path: str | Path) -> ManualReviewPayload:
     """Load, parse, and validate a manual review JSON payload."""
     payload_path = Path(path)
     try:
-        raw_payload = json.loads(payload_path.read_text(encoding="utf-8"))
-    except JSONDecodeError as exc:
+        raw_payload = json.loads(payload_path.read_text(encoding="utf-8-sig"))
+        json.dumps(raw_payload, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError as exc:  # JSON can hold half of an emoji, SQLite cannot
+        msg = f"Invalid JSON in manual review file '{payload_path}': a text holds half an emoji."
+        raise ManualReviewJsonError(msg) from exc
+    except (OSError, UnicodeDecodeError) as exc:
+        msg = f"Manual review file '{payload_path}' could not be read as UTF-8 text: {exc}"
+        raise ManualReviewJsonError(msg) from exc
+    except (ValueError, RecursionError) as exc:  # also a number with thousands of digits
         msg = f"Invalid JSON in manual review file '{payload_path}': {exc}"
         raise ManualReviewJsonError(msg) from exc
 
@@ -78,7 +86,7 @@ def load_manual_review_payload(path: str | Path) -> ManualReviewPayload:
         raise ManualReviewValidationError(msg)
 
     try:
-        payload = ManualReviewPayload.model_validate(raw_payload)
+        payload = ManualReviewPayload.model_validate(raw_payload, extra="forbid")
     except ValidationError as exc:
         msg = f"Invalid manual review structure in '{payload_path}': {exc}"
         raise ManualReviewValidationError(msg) from exc
@@ -88,29 +96,54 @@ def load_manual_review_payload(path: str | Path) -> ManualReviewPayload:
 
 
 def validate_manual_review_payload(payload: ManualReviewPayload) -> None:
-    """Validate submitted review-level risk and evaluation summaries."""
-    counts = count_findings(payload.findings)
-    expected_risk = calculate_risk(counts)
+    """Check that the submitted risk and evaluations say the same as the findings."""
+    expected_risk = FindingCounts.from_findings(payload.findings).risk
     if payload.risk != expected_risk:
         msg = f"Manual review risk '{payload.risk}' does not match findings risk '{expected_risk}'."
         raise ManualReviewValidationError(msg)
 
-    _validate_evaluations(payload.evaluations, payload.findings)
+    submitted: dict[str, ReviewEvaluation] = {}
+    for evaluation in payload.evaluations:
+        if evaluation.evaluation in submitted:
+            msg = f"Duplicate manual review evaluation '{evaluation.evaluation}'."
+            raise ManualReviewValidationError(msg)
+        submitted[evaluation.evaluation] = evaluation
+    if submitted.keys() != set(EVALUATION_ORDER):
+        dimensions = ", ".join(EVALUATION_ORDER)
+        msg = f"Manual review evaluations must include exactly these dimensions: {dimensions}."
+        raise ManualReviewValidationError(msg)
+
+    for expected in summarize_review_evaluations(payload.findings):
+        found = submitted[expected.evaluation]
+        if found.risk != expected.risk:
+            problem = f"risk '{found.risk}' does not match findings risk '{expected.risk}'"
+        elif found.counts != expected.counts:
+            problem = "counts do not match submitted findings"
+        elif found.triggered_rule_ids != expected.triggered_rule_ids:
+            problem = "triggered_rule_ids do not match submitted findings"
+        else:
+            continue
+        msg = f"Manual review evaluation '{expected.evaluation}' {problem}."
+        raise ManualReviewValidationError(msg)
 
 
-def manual_review_to_review_run(payload: ManualReviewPayload) -> ReviewRunCreate:
+def manual_review_to_review_run(
+    payload: ManualReviewPayload,
+    *,
+    title_pattern: re.Pattern[str] = DEFAULT_TITLE_PATTERN,
+) -> ReviewRunCreate:
     """Convert a validated manual review payload into storage input."""
-    counts = count_findings(payload.findings)
+    counts = FindingCounts.from_findings(payload.findings)
     evaluations = summarize_review_evaluations(payload.findings)
     return ReviewRunCreate(
         review_scope=payload.review_scope,
         branch_name=payload.branch_name,
         developer_id=payload.developer_id,
-        ticket_key=extract_ticket_key_from_title(payload.title),
+        ticket_key=extract_ticket_key_from_title(payload.title, title_pattern),
         mr_id=payload.mr_id,
         commit_sha=payload.commit_sha,
         policy_version=payload.policy_version,
-        risk=calculate_risk(counts),
+        risk=counts.risk,
         blocking_count=counts.blocking,
         high_count=counts.high,
         warning_count=counts.warning,
@@ -119,7 +152,7 @@ def manual_review_to_review_run(payload: ManualReviewPayload) -> ReviewRunCreate
         changed_line_count=payload.changed_line_count,
         review_score=calculate_review_score_from_counts(counts),
         findings=payload.findings,
-        triggered_rule_ids=[finding.rule_id for finding in payload.findings],
+        triggered_rule_ids=list(dict.fromkeys(item.rule_id for item in payload.findings)),
         evaluations=evaluations,
         generated_review_report=payload.generated_review_report,
         timestamp=payload.timestamp,
@@ -130,89 +163,28 @@ def store_manual_review_file(
     path: str | Path,
     *,
     database_path: str | Path,
+    title_pattern: re.Pattern[str] = DEFAULT_TITLE_PATTERN,
 ) -> ReviewRunRecord:
     """Load, validate, and store one manual review payload."""
-    payload = load_manual_review_payload(path)
-    return store_manual_review_payload(payload, database_path=database_path)
+    return store_manual_review_payload(
+        load_manual_review_payload(path),
+        database_path=database_path,
+        title_pattern=title_pattern,
+    )
 
 
 def store_manual_review_payload(
     payload: ManualReviewPayload,
     *,
     database_path: str | Path,
+    title_pattern: re.Pattern[str] = DEFAULT_TITLE_PATTERN,
 ) -> ReviewRunRecord:
     """Validate and store one manual review payload."""
     validate_manual_review_payload(payload)
-    store = ReviewHistoryStore(database_path)
-    try:
-        return store.store_review_run(manual_review_to_review_run(payload))
-    finally:
-        store.close()
-
-
-def _validate_evaluations(
-    submitted_evaluations: list[ReviewEvaluation],
-    findings: list[Finding],
-) -> None:
-    expected_evaluations = summarize_review_evaluations(findings)
-    expected_by_dimension = {
-        evaluation.evaluation: evaluation for evaluation in expected_evaluations
-    }
-    submitted_by_dimension = _submitted_evaluations_by_dimension(submitted_evaluations)
-
-    expected_dimensions = set(EVALUATION_ORDER)
-    submitted_dimensions = set(submitted_by_dimension)
-    if submitted_dimensions != expected_dimensions:
-        msg = (
-            "Manual review evaluations must include exactly these dimensions: "
-            f"{', '.join(EVALUATION_ORDER)}."
+    with ReviewHistoryStore(database_path) as store:
+        return store.store_review_run(
+            manual_review_to_review_run(payload, title_pattern=title_pattern)
         )
-        raise ManualReviewValidationError(msg)
-
-    for dimension in EVALUATION_ORDER:
-        _validate_evaluation_summary(
-            submitted=submitted_by_dimension[dimension],
-            expected=expected_by_dimension[dimension],
-        )
-
-
-def _submitted_evaluations_by_dimension(
-    evaluations: list[ReviewEvaluation],
-) -> dict[str, ReviewEvaluation]:
-    by_dimension: dict[str, ReviewEvaluation] = {}
-    for evaluation in evaluations:
-        if evaluation.evaluation in by_dimension:
-            msg = f"Duplicate manual review evaluation '{evaluation.evaluation}'."
-            raise ManualReviewValidationError(msg)
-        by_dimension[evaluation.evaluation] = evaluation
-    return by_dimension
-
-
-def _validate_evaluation_summary(
-    *,
-    submitted: ReviewEvaluation,
-    expected: ReviewEvaluation,
-) -> None:
-    if submitted.risk != expected.risk:
-        msg = (
-            f"Manual review evaluation '{submitted.evaluation}' risk '{submitted.risk}' "
-            f"does not match findings risk '{expected.risk}'."
-        )
-        raise ManualReviewValidationError(msg)
-
-    if submitted.counts != expected.counts:
-        msg = (
-            f"Manual review evaluation '{submitted.evaluation}' counts do not match "
-            "submitted findings."
-        )
-        raise ManualReviewValidationError(msg)
-
-    if submitted.triggered_rule_ids != expected.triggered_rule_ids:
-        msg = (
-            f"Manual review evaluation '{submitted.evaluation}' triggered_rule_ids do "
-            "not match submitted findings."
-        )
-        raise ManualReviewValidationError(msg)
 
 
 def manual_review_error_report(exc: ManualReviewError) -> str:
@@ -233,8 +205,3 @@ def manual_review_success_report(record: ReviewRunRecord) -> str:
             f"Risk: {record.risk}",
         ]
     )
-
-
-def manual_review_payload_schema() -> dict[str, Any]:
-    """Return the JSON schema for manual review payloads."""
-    return ManualReviewPayload.model_json_schema()

@@ -17,7 +17,7 @@ services:
         value: /data/history.sqlite
       - key: MR_GUARDIAN_POLICY_DIR
         value: /app/sources/yaml
-      # Guards destructive + weekly-review/eta-note endpoints. Set in dashboard.
+      # Required by every write endpoint except webhooks; unset = refused. Set in dashboard.
       - key: MR_GUARDIAN_ADMIN_TOKEN
         sync: false
       # LLM is optional; the dashboard and manual-review POSTs do not need it.
@@ -27,7 +27,7 @@ services:
       - key: MR_GUARDIAN_OPENAI_API_KEY
         sync: false
       - key: MR_GUARDIAN_OPENAI_MODEL
-        value: gpt-4.1-mini
+        value: gpt-6-luna
       # GitLab webhook config (optional; only for live MR reviews).
       - key: GITLAB_BASE_URL
         value: https://gitlab.com

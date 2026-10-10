@@ -1,23 +1,40 @@
-"""Shared deterministic review engine."""
+"""Shared review engine: runs every rule of a policy, deterministic and AI."""
 
+import logging
+from collections.abc import Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
-from time import perf_counter
+from typing import NamedTuple
 
-from mr_guardian.core.llm_pricing import estimate_cost_usd
-from mr_guardian.models.policy import Policy, PolicyRule
+from pydantic import ValidationError
+
+from mr_guardian.core.llm_calls import record_llm_call
+from mr_guardian.models.policy import Policy, PolicyRule, least_severe
 from mr_guardian.models.review import (
+    NOT_CHECKED_PREFIX,
+    NOT_RUN_PREFIX,
+    SKIPPED_LLM_PREFIX,
     EngineReviewResult,
     Finding,
-    FindingCounts,
     LlmRuleMetric,
-    LlmRuleStatus,
-    RiskLevel,
-    summarize_review_evaluations,
 )
 from mr_guardian.models.review_input import ReviewInput
-from mr_guardian.rules.base import RuleEvaluationContext
+from mr_guardian.models.validation import describe_error
+from mr_guardian.rules.base import RuleEvaluationContext, Violation
 from mr_guardian.rules.registry import RuleRegistry
-from mr_guardian.summarizer_ai import DisabledLlmRuleRunner, LlmRuleRateLimitError, LlmRuleRunner
+from mr_guardian.summarizer_ai import DisabledLlmRuleRunner, LlmRuleRunner
+from mr_guardian.summarizer_ai.structured_output import MAX_FAILURES_IN_A_ROW
+
+logger = logging.getLogger(__name__)
+
+
+class LlmRuleOutcome(NamedTuple):
+    """What one LLM rule reported, and how its call went."""
+
+    findings: list[Finding]
+    metric: LlmRuleMetric
 
 
 def run_review(
@@ -28,151 +45,146 @@ def run_review(
     llm_rule_runner: LlmRuleRunner | None = None,
     repo_root: Path | None = None,
 ) -> EngineReviewResult:
-    """Run enabled policy rules against review input."""
-    context = RuleEvaluationContext(
-        policy=policy,
-        review_input=review_input,
-        repo_root=repo_root,
-    )
+    """Run the enabled policy rules: the deterministic ones first, then the AI."""
+    context = RuleEvaluationContext(review_input=review_input, repo_root=repo_root)
     findings: list[Finding] = []
-    llm_metrics: list[LlmRuleMetric] = []
-    llm_runner = llm_rule_runner or DisabledLlmRuleRunner()
-
-    for policy_rule in policy.rules:
-        if not policy_rule.enabled:
+    questions: list[PolicyRule] = []
+    for rule in policy.rules:
+        if not rule.enabled:
             continue
-        if policy_rule.type == "llm":
-            rule_findings, metric = _evaluate_llm_rule(
-                rule=policy_rule,
-                review_input=review_input,
-                llm_runner=llm_runner,
-            )
-            findings.extend(rule_findings)
-            llm_metrics.append(metric)
-            continue
+        with _problems_as_findings(rule, findings):
+            if rule.type == "deterministic":
+                findings += _evaluate_deterministic_rule(rule, context, rule_registry)
+            elif _is_relevant(rule, context):
+                questions.append(rule)
 
-        rule = rule_registry.get(policy_rule.id)
-        if rule is None:
-            continue
-
-        rule_findings = rule.evaluate(context, policy_rule)
-        findings.extend(
-            finding.model_copy(
-                update={
-                    "rule_id": policy_rule.id,
-                    "severity": policy_rule.severity,
-                    "source": policy_rule.source,
-                    "evaluation": policy_rule.evaluation,
-                    "rule_type": policy_rule.type,
-                }
-            )
-            for finding in rule_findings
-        )
-
-    counts = count_findings(findings)
-    return EngineReviewResult(
-        risk=calculate_risk(counts),
-        findings=findings,
-        counts=counts,
-        llm_metrics=llm_metrics,
-        evaluations=summarize_review_evaluations(findings),
+    outcomes = _evaluate_llm_rules(
+        questions,
+        review_input=review_input,
+        llm_runner=llm_rule_runner or DisabledLlmRuleRunner(),
     )
+    findings += [finding for outcome in outcomes for finding in outcome.findings]
+    return EngineReviewResult.from_findings(findings, [outcome.metric for outcome in outcomes])
+
+
+@contextmanager
+def _problems_as_findings(rule: PolicyRule, findings: list[Finding]) -> Iterator[None]:
+    """Turn what keeps a rule from running into a visible finding, so the other rules go on."""
+    try:
+        yield
+    except ValidationError as exc:  # a mistake in the policy, not a bug: no traceback
+        reason = _parameter_errors(exc)
+        logger.warning("Rule %s could not run: %s", rule.id, reason)
+        findings.append(_not_run(rule, reason))
+    except Exception as exc:
+        logger.exception("Rule %s failed", rule.id)
+        findings.append(_not_run(rule, f"{type(exc).__name__}: {exc}"))
+
+
+def _evaluate_deterministic_rule(
+    policy_rule: PolicyRule,
+    context: RuleEvaluationContext,
+    rule_registry: RuleRegistry,
+) -> list[Finding]:
+    rule = rule_registry.get(policy_rule.implementation)
+    if rule is None:
+        logger.warning("No implementation %r for %s", policy_rule.implementation, policy_rule.id)
+        return [_not_run(policy_rule, f"unknown implementation '{policy_rule.implementation}'")]
+    return [_finding(policy_rule, found) for found in rule.evaluate(context, policy_rule)]
+
+
+def _finding(rule: PolicyRule, violation: Violation) -> Finding:
+    is_note, message = violation.is_note, violation.message
+    return Finding.for_rule(
+        rule,
+        f"{NOT_CHECKED_PREFIX}{message}" if is_note else message,
+        severity="info" if is_note else None,
+        file_path=violation.file_path,
+        line_number=violation.line_number,
+    )
+
+
+def _not_run(rule: PolicyRule, reason: str) -> Finding:
+    return Finding.for_rule(rule, f"{NOT_RUN_PREFIX}{reason}.")
+
+
+def _parameter_errors(exc: ValidationError) -> str:
+    return "; ".join(describe_error(error, ("parameters", *error["loc"])) for error in exc.errors())
+
+
+def _is_relevant(rule: PolicyRule, context: RuleEvaluationContext) -> bool:
+    """Tell whether the merge request changes a file the LLM rule asks about."""
+    patterns = rule.llm_parameters.match.changed_files
+    return not patterns or any(
+        context.matches(changed_file.path, patterns)
+        for changed_file in context.review_input.changed_files
+    )
+
+
+def _evaluate_llm_rules(
+    rules: Sequence[PolicyRule],
+    *,
+    review_input: ReviewInput,
+    llm_runner: LlmRuleRunner,
+) -> list[LlmRuleOutcome]:
+    """Evaluate LLM rules, several at a time when the runner allows it."""
+    if isinstance(llm_runner, DisabledLlmRuleRunner):
+        return [_skip_llm_rule(rule, llm_runner) for rule in rules]
+
+    evaluate = partial(_evaluate_llm_rule, review_input=review_input, llm_runner=llm_runner)
+    # Calls run alone until one is answered: it fills the provider's prompt cache, and the SDK
+    # builds its response models then, which is not safe to do from several threads at once.
+    outcomes: list[LlmRuleOutcome] = []
+    for rule in rules[:MAX_FAILURES_IN_A_ROW]:
+        outcomes.append(evaluate(rule))
+        if outcomes[-1].metric.status == "succeeded":
+            break
+    with ThreadPoolExecutor(llm_runner.max_concurrency, thread_name_prefix="llm-rule") as pool:
+        outcomes.extend(pool.map(evaluate, rules[len(outcomes) :]))
+    return outcomes
 
 
 def _evaluate_llm_rule(
-    *,
     rule: PolicyRule,
+    *,
     review_input: ReviewInput,
     llm_runner: LlmRuleRunner,
-) -> tuple[list[Finding], LlmRuleMetric]:
-    started_at = perf_counter()
-    try:
-        findings = llm_runner.evaluate(rule=rule, review_input=review_input)
-    except LlmRuleRateLimitError as exc:
-        return [_llm_failure_finding(rule, exc)], _llm_metric(
-            rule=rule,
-            runner=llm_runner,
-            status="rate_limited",
-            started_at=started_at,
-            error_message=str(exc),
-        )
-    except Exception as exc:
-        return [_llm_failure_finding(rule, exc)], _llm_metric(
-            rule=rule,
-            runner=llm_runner,
-            status="failed",
-            started_at=started_at,
-            error_message=str(exc),
-        )
+) -> LlmRuleOutcome:
+    call = record_llm_call(
+        llm_runner,
+        lambda: llm_runner.evaluate(rule=rule, review_input=review_input),
+    )
+    metric = LlmRuleMetric(rule_id=rule.id, status=call.status, **dict(call.record))
+    if call.result is None:
+        message = f"{SKIPPED_LLM_PREFIX}{call.record.error_message}"
+        return LlmRuleOutcome([Finding.for_rule(rule, message, severity="info")], metric)
+    return LlmRuleOutcome([_advisory(finding, rule) for finding in call.result], metric)
 
-    return findings, _llm_metric(
-        rule=rule,
-        runner=llm_runner,
-        status="succeeded",
-        started_at=started_at,
-        error_message=None,
+
+def _advisory(finding: Finding, rule: PolicyRule) -> Finding:
+    """Tie an LLM finding to its rule, which also sets the highest severity it may have."""
+    message = finding.message
+    if message.startswith((NOT_RUN_PREFIX, SKIPPED_LLM_PREFIX)):
+        message = f"AI answer: {message}"  # only the engine may say that: it takes no points
+    return finding.model_copy(
+        update={
+            "rule_id": rule.id,
+            "message": message,
+            "severity": least_severe(finding.severity, rule.severity),
+            "source": rule.source,
+            "rule_type": rule.type,
+        }
     )
 
 
-def _llm_metric(
-    *,
-    rule: PolicyRule,
-    runner: LlmRuleRunner,
-    status: LlmRuleStatus,
-    started_at: float,
-    error_message: str | None,
-) -> LlmRuleMetric:
-    usage = runner.last_token_usage
-    input_tokens = usage.input_tokens if usage is not None else None
-    output_tokens = usage.output_tokens if usage is not None else None
-    return LlmRuleMetric(
+def _skip_llm_rule(rule: PolicyRule, runner: DisabledLlmRuleRunner) -> LlmRuleOutcome:
+    """Record that a rule did not run, and why when it was supposed to."""
+    metric = LlmRuleMetric(
         rule_id=rule.id,
         provider=runner.provider_name,
         model=runner.model_name,
-        status=status,
-        duration_ms=max(0, round((perf_counter() - started_at) * 1000)),
-        input_tokens=input_tokens,
-        output_tokens=output_tokens,
-        total_tokens=usage.total_tokens if usage is not None else None,
-        estimated_cost_usd=estimate_cost_usd(
-            provider=runner.provider_name,
-            model=runner.model_name,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-        ),
-        error_message=error_message,
+        status="skipped",
+        duration_ms=0,
+        error_message=runner.reason,
     )
-
-
-def _llm_failure_finding(rule: PolicyRule, exc: Exception) -> Finding:
-    return Finding(
-        rule_id=rule.id,
-        severity="info",
-        message=f"LLM rule skipped: {exc}",
-        source=rule.source,
-        evaluation=rule.evaluation,
-        rule_type=rule.type,
-    )
-
-
-def count_findings(findings: list[Finding]) -> FindingCounts:
-    """Count findings by severity."""
-    return FindingCounts(
-        blocking=sum(1 for finding in findings if finding.severity == "blocking"),
-        high=sum(1 for finding in findings if finding.severity == "high"),
-        warning=sum(1 for finding in findings if finding.severity == "warning"),
-        info=sum(1 for finding in findings if finding.severity == "info"),
-    )
-
-
-def calculate_risk(counts: FindingCounts) -> RiskLevel:
-    """Calculate the initial risk level from finding counts."""
-    if counts.blocking > 0:
-        return "blocking"
-    if counts.high > 0:
-        return "high"
-    if counts.warning > 0:
-        return "warning"
-    if counts.info > 0:
-        return "info"
-    return "none"
+    return LlmRuleOutcome([], metric)

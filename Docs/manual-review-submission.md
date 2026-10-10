@@ -26,6 +26,20 @@ python -m mr_guardian.cli.main submit-manual-review \
   --db .mr-guardian/history.sqlite
 ```
 
+## API
+
+`POST /reviews/manual` accepts the same payload and requires the admin token header:
+
+```bash
+curl -X POST http://localhost:8000/reviews/manual \
+  -H "Content-Type: application/json" \
+  -H "X-MR-Guardian-Admin-Token: $MR_GUARDIAN_ADMIN_TOKEN" \
+  --data @personal-notes/review.json
+```
+
+A missing or wrong token returns `401`. If `MR_GUARDIAN_ADMIN_TOKEN` is not set on the
+server, the endpoint returns `503`. The local CLI command above needs no token.
+
 ## JSON Shape
 
 MR Guardian validates JSON structure and stores the report body verbatim. It does
@@ -87,11 +101,14 @@ not parse Markdown to infer findings.
 
 The command recomputes and validates:
 
-- ticket key from `title`, when present
+- ticket key from `title`, when present: the pattern of the ticket rule in the policy folder,
+  `TK-123` in the shipped policy
 - top-level risk from submitted findings
 - severity counts from submitted findings
 - top-level triggered rule IDs from submitted findings
 - coding and MR-structure evaluation summaries
+
+Every submitted finding counts for the score and as a triggered rule, whatever its message says.
 
 If the payload is inconsistent, MR Guardian returns an error and does not write
 to SQLite.

@@ -1,9 +1,10 @@
-"""Tests for UNITY-GEOMETRY-BUDGET-001 .obj triangle counting (ticket 055)."""
+"""Tests for UNITY-GEOMETRY-BUDGET-001 .obj triangle counting."""
 
 from pathlib import Path
 
 from mr_guardian.core.engine import run_review
 from mr_guardian.models.policy import Policy, PolicyRule
+from mr_guardian.models.review import EngineReviewResult
 from mr_guardian.models.review_input import ChangedFile, ReviewInput
 from mr_guardian.rules import default_rule_registry
 
@@ -12,7 +13,7 @@ def _changed(path: str) -> ChangedFile:
     return ChangedFile(path=Path(path), status="added", hunks=[])
 
 
-def _review(changed: list[ChangedFile], repo_root: Path | None):
+def _review(changed: list[ChangedFile], repo_root: Path | None) -> EngineReviewResult:
     rule = PolicyRule(
         id="UNITY-GEOMETRY-BUDGET-001",
         type="deterministic",

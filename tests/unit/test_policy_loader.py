@@ -9,6 +9,8 @@ from mr_guardian.policies import (
     load_policies_from_directory,
     load_policy,
 )
+from mr_guardian.policies.loader import policy_paths_from_directory
+from tests.paths import SOURCE_POLICIES
 
 
 def write_policy(tmp_path: Path, content: str) -> Path:
@@ -53,6 +55,15 @@ def test_loads_valid_policy(tmp_path: Path) -> None:
     assert policy.rules[0].source == "unity-policy.yml#MR-META-001"
     assert policy.rules[0].description == "MR must include a test plan."
     assert policy.rules[0].parameters == {"require": {"mr_sections": ["Test Plan"]}}
+
+
+def test_fails_on_negative_version(tmp_path: Path) -> None:
+    policy_path = write_policy(
+        tmp_path, valid_policy_yaml().replace("version: 1\n", "version: -1\n")
+    )
+
+    with pytest.raises(PolicyValidationError, match="version"):
+        load_policy(policy_path)
 
 
 def test_fails_on_missing_version(tmp_path: Path) -> None:
@@ -300,7 +311,7 @@ def test_loads_all_yaml_policies_from_directory(tmp_path: Path) -> None:
 
 
 def test_source_yaml_policies_explicitly_classify_every_rule() -> None:
-    for policy_path in Path("sources/yaml").glob("*.yml"):
+    for policy_path in policy_paths_from_directory(SOURCE_POLICIES):
         raw_policy = yaml.safe_load(policy_path.read_text(encoding="utf-8"))
         assert isinstance(raw_policy, dict)
         rules = raw_policy["rules"]

@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from mr_guardian.models.history import ReviewPolicySummary, ReviewRunRecord
@@ -8,13 +8,14 @@ from mr_guardian.models.review import (
     LlmDeveloperProfile,
     LlmReviewSummary,
     LlmRuleMetric,
+    RiskLevel,
 )
 from mr_guardian.reporting.visual_report import render_visual_review_report
 
 
 def make_record(
     *,
-    risk: str = "blocking",
+    risk: RiskLevel = "blocking",
     blocking_count: int = 1,
     high_count: int = 0,
     warning_count: int = 1,
@@ -26,7 +27,7 @@ def make_record(
 ) -> ReviewRunRecord:
     return ReviewRunRecord(
         review_id=1,
-        timestamp=datetime(2026, 5, 29, tzinfo=timezone.utc),
+        timestamp=datetime(2026, 5, 29, tzinfo=UTC),
         review_scope="local-all-policies",
         branch_name="main",
         developer_id=developer_id,
@@ -171,7 +172,9 @@ def test_renders_token_usage_excluding_developer_profile() -> None:
     assert "LLM rules 1,100" in html
     assert "AI summary 340" in html
     # Cost is secondary and also excludes the developer profile.
-    assert "est. 0.0038 USD" in html
+    assert "0.0038 USD" in html
+    assert "est." not in html
+    assert "prompt caching" not in html  # nothing was saved
     # The developer profile is developer-level, not part of the MR review — excluded entirely.
     assert "developer profile" not in html
     assert "1,400" not in html
@@ -346,8 +349,8 @@ def test_embedded_report_tightens_padding_and_widens_sheet() -> None:
     assert '<body class="mg-light">' in standalone  # default keeps the document look
     assert "body.mg-embedded {" in embedded
     assert "max-width: none" in embedded
-    # the embedded sheet fills the iframe so its bottom edge can't float as a stray line
-    assert "min-height: calc(100vh" in embedded
+    # a height taken from the frame would keep the frame from fitting a shorter report
+    assert "100vh" not in embedded
 
 
 def _print_finding() -> Finding:
@@ -496,3 +499,30 @@ def test_llm_note_renders_under_outcome_when_summary_present() -> None:
     assert "AI summary" in html
     # no summary -> the note is omitted entirely
     assert 'class="llm-note"' not in render_visual_review_report(make_record())
+
+
+def test_the_report_names_what_prompt_caching_saved() -> None:
+    metric = LlmRuleMetric(
+        provider="anthropic",
+        model="claude-sonnet-5-5",
+        duration_ms=1,
+        rule_id="L",
+        status="succeeded",
+        total_tokens=1_100,
+        estimated_cost_usd=0.002,
+        cache_savings_usd=0.0012,
+    )
+    summary = LlmReviewSummary(
+        provider="anthropic",
+        model="claude-sonnet-5-5",
+        duration_ms=1,
+        status="succeeded",
+        total_tokens=1_660,
+        estimated_cost_usd=0.003,
+        cache_savings_usd=0.0018,
+    )
+    record = make_record().model_copy(update={"llm_metrics": [metric], "llm_summary": summary})
+
+    html = render_visual_review_report(record)
+
+    assert "0.0050 USD&nbsp;&nbsp;-&nbsp;&nbsp;0.0030 USD saved by prompt caching" in html

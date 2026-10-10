@@ -1,33 +1,44 @@
 """Local Git review input provider."""
 
-import re
-import subprocess
+import logging
+from collections.abc import Sequence
 from pathlib import Path
 
-from mr_guardian.models.review_input import (
-    ChangedFile,
-    DiffHunk,
-    DiffLine,
-    FileStatus,
-    ReviewInput,
+from mr_guardian.models.review_input import CODE_SUFFIXES, ChangedFile, ReviewInput, is_code
+from mr_guardian.providers.git_client import (
+    GitClient,
+    GitProviderError,
+    GitRepositoryError,
+    GitUnavailableError,
+)
+from mr_guardian.providers.git_diff import (
+    is_text,
+    parse_binary_files,
+    parse_name_status,
+    parse_patch,
 )
 
-HUNK_HEADER_PATTERN = re.compile(
-    r"^@@ -(?P<old_start>\d+)(?:,(?P<old_count>\d+))? "
-    r"\+(?P<new_start>\d+)(?:,(?P<new_count>\d+))? @@"
+__all__ = ["GitProviderError", "GitRepositoryError", "GitUnavailableError", "LocalGitProvider"]
+
+logger = logging.getLogger(__name__)
+
+# Enough of the code around a change to see which method it is in. Rules judge added lines only.
+_CONTEXT = "--unified=10"
+_ALL_CODE = tuple(f":(top,icase)*{suffix}" for suffix in sorted(CODE_SUFFIXES))
+
+# Personal git settings (colours, mnemonic prefixes, external diff tools) must not
+# change what the parser reads.
+_STABLE_DIFF_OPTIONS = (
+    "--find-renames",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-relative",  # "diff.relative" hides every change outside the current folder
+    "--submodule=short",
+    "--ignore-submodules=untracked",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
 )
-
-
-class GitProviderError(Exception):
-    """Base error for local Git provider failures."""
-
-
-class GitUnavailableError(GitProviderError):
-    """Raised when the Git executable is unavailable."""
-
-
-class GitRepositoryError(GitProviderError):
-    """Raised when Git cannot collect review input from the repository."""
 
 
 class LocalGitProvider:
@@ -35,31 +46,20 @@ class LocalGitProvider:
 
     def __init__(self, repo_path: str | Path = ".") -> None:
         self.repo_path = Path(repo_path)
+        self._git = GitClient(self.repo_path)
 
     def collect(self, base_ref: str) -> ReviewInput:
-        """Collect changed files and hunks compared with the base ref."""
-        self._ensure_repository()
-        name_status_output = self._run_git(
-            "diff",
-            "--name-status",
-            "--find-renames",
-            base_ref,
-            "--",
-        )
-        changed_files = _parse_name_status(name_status_output)
-
-        if not changed_files:
-            return ReviewInput(base_ref=base_ref, changed_files=[])
-
-        diff_output = self._run_git("diff", "--find-renames", "--unified=0", base_ref, "--")
-        hunks_by_path = _parse_diff_hunks(diff_output)
-
+        """Collect what the current branch and working tree changed since the base ref."""
+        repo_root = self._ensure_repository()
+        fork_point = self._fork_point(base_ref)
+        start = fork_point or base_ref
+        changed_files = parse_name_status(self._diff(start, "--name-status", "-z"))
         return ReviewInput(
             base_ref=base_ref,
-            changed_files=[
-                file.model_copy(update={"hunks": hunks_by_path.get(file.path.as_posix(), [])})
-                for file in changed_files
-            ],
+            repo_root=repo_root,
+            branch_point_found=fork_point is not None,
+            changed_files=self._with_lines(changed_files, start) if changed_files else [],
+            not_added=self._code_not_added(),
         )
 
     def developer_id(self) -> str:
@@ -67,201 +67,62 @@ class LocalGitProvider:
         self._ensure_repository()
         for config_key in ("user.name", "user.email"):
             try:
-                value = self._run_git("config", "--local", "--get", config_key).strip()
+                value = self._git.run("config", "--local", "--get", config_key).strip()
             except GitRepositoryError:
                 continue
             if value:
                 return value
         return "unknown"
 
-    def _ensure_repository(self) -> None:
-        self._run_git("rev-parse", "--show-toplevel")
+    def _with_lines(self, files: list[ChangedFile], start: str) -> list[ChangedFile]:
+        """Add its changed lines to every file, or mark it as binary."""
+        hunks_by_path = parse_patch(self._diff(start, _CONTEXT))
+        binary = parse_binary_files(self._diff(start, "--numstat", "-z"))
+        code = {file.path for file in files if file.status != "deleted" and is_code(file.path)}
+        if code & binary:
+            # Git calls code binary as soon as its old version was, or if .gitattributes says so.
+            as_text = parse_patch(self._diff(start, "--text", _CONTEXT, paths=_ALL_CODE))
+            for name in map(Path.as_posix, code & binary):
+                hunks_by_path[name] = as_text.get(name, [])
 
-    def _run_git(self, *args: str) -> str:
+        def with_lines(file: ChangedFile) -> ChangedFile:
+            hunks = hunks_by_path.get(file.path.as_posix(), [])
+            # For code its new lines decide: .gitattributes can also make Git show UTF-16 as text.
+            is_binary = not is_text(hunks) if file.path in code else file.path in binary
+            shown = [] if is_binary else hunks
+            return file.model_copy(update={"hunks": shown, "is_binary": is_binary})
+
+        return [with_lines(file) for file in files]
+
+    def _code_not_added(self) -> tuple[Path, ...]:
+        """Return new code files before their first ``git add``; no diff shows them."""
+        listing = ("ls-files", "--others", "--exclude-standard", "--full-name", "-z", "--")
+        return tuple(Path(name) for name in self._git.run(*listing, *_ALL_CODE).split("\0") if name)
+
+    def _ensure_repository(self) -> Path:
+        return Path(self._git.run("rev-parse", "--show-toplevel").strip())
+
+    def _fork_point(self, base_ref: str) -> str | None:
+        """Return the commit this branch started from, as a merge request diff does.
+
+        None if this checkout does not have it, as after a shallow clone.
+        """
+        unknown = (
+            f"This checkout has no branch, tag or commit named '{base_ref}'. If the name is right, "
+            "fetch it first: a CI job often has only a part of the history."
+        )
+        if base_ref.startswith("^"):  # git accepts this: it means "without this commit"
+            raise GitRepositoryError(unknown)
         try:
-            safe_repo_path = self.repo_path.resolve().as_posix()
-            completed = subprocess.run(
-                ["git", "-c", f"safe.directory={safe_repo_path}", "-C", str(self.repo_path), *args],
-                capture_output=True,
-                check=False,
-                encoding="utf-8",
-            )
-        except FileNotFoundError as exc:
-            msg = "Git executable is not available on PATH."
-            raise GitUnavailableError(msg) from exc
+            # Refuses every option too. "git diff" would write to the file of --output=FILE.
+            self._git.run("rev-parse", "--verify", "--quiet", f"{base_ref}^{{commit}}")
+        except GitRepositoryError as exc:
+            raise GitRepositoryError(unknown) from exc
+        try:
+            return self._git.run("merge-base", base_ref, "HEAD").strip()
+        except GitRepositoryError as exc:
+            logger.warning("No common commit with '%s': %s", base_ref, exc)
+            return None
 
-        if completed.returncode != 0:
-            error = completed.stderr.strip() or completed.stdout.strip() or "unknown Git error"
-            msg = f"Git command failed: git {' '.join(args)}: {error}"
-            raise GitRepositoryError(msg)
-
-        return completed.stdout
-
-
-def _parse_name_status(output: str) -> list[ChangedFile]:
-    return [_parse_name_status_line(line) for line in output.splitlines() if line.strip()]
-
-
-def _parse_name_status_line(line: str) -> ChangedFile:
-    parts = line.split("\t")
-    status_token = parts[0]
-    status = _map_status(status_token)
-
-    if status == "renamed" and len(parts) >= 3:
-        return ChangedFile(path=Path(parts[2]), old_path=Path(parts[1]), status=status, hunks=[])
-
-    if len(parts) < 2:
-        return ChangedFile(path=Path(""), status="unknown", hunks=[])
-
-    return ChangedFile(path=Path(parts[1]), status=status, hunks=[])
-
-
-def _map_status(status_token: str) -> FileStatus:
-    status_code = status_token[:1]
-    if status_code == "A":
-        return "added"
-    if status_code == "M":
-        return "modified"
-    if status_code == "D":
-        return "deleted"
-    if status_code == "R":
-        return "renamed"
-    return "unknown"
-
-
-def _parse_diff_hunks(output: str) -> dict[str, list[DiffHunk]]:
-    mutable_hunks_by_path: dict[str, list[_MutableHunk]] = {}
-    current_path: str | None = None
-    current_hunk: _MutableHunk | None = None
-    old_line_number = 0
-    new_line_number = 0
-
-    for line in output.splitlines():
-        if line.startswith("diff --git "):
-            current_path = _path_from_diff_git_line(line)
-            current_hunk = None
-            if current_path is not None:
-                mutable_hunks_by_path.setdefault(current_path, [])
-            continue
-
-        if line.startswith("+++ "):
-            current_path = _path_from_marker_line(line, current_path)
-            if current_path is not None:
-                mutable_hunks_by_path.setdefault(current_path, [])
-            continue
-
-        hunk_match = HUNK_HEADER_PATTERN.match(line)
-        if hunk_match and current_path is not None:
-            old_start = int(hunk_match.group("old_start"))
-            old_count = int(hunk_match.group("old_count") or "1")
-            new_start = int(hunk_match.group("new_start"))
-            new_count = int(hunk_match.group("new_count") or "1")
-            current_hunk = _MutableHunk(old_start, old_count, new_start, new_count)
-            mutable_hunks_by_path[current_path].append(current_hunk)
-            old_line_number = old_start
-            new_line_number = new_start
-            continue
-
-        if current_hunk is None or current_path is None:
-            continue
-
-        if line.startswith("\\"):
-            continue
-
-        diff_line, old_line_number, new_line_number = _parse_diff_line(
-            line,
-            old_line_number,
-            new_line_number,
-        )
-        if diff_line is not None:
-            current_hunk.lines.append(diff_line)
-
-    return {
-        path: [hunk.to_diff_hunk() for hunk in hunks]
-        for path, hunks in mutable_hunks_by_path.items()
-    }
-
-
-def _path_from_diff_git_line(line: str) -> str | None:
-    parts = line.split(" ")
-    if len(parts) < 4:
-        return None
-    return _strip_git_prefix(parts[3])
-
-
-def _path_from_marker_line(line: str, fallback: str | None) -> str | None:
-    marker_path = line[4:]
-    if marker_path == "/dev/null":
-        return fallback
-    return _strip_git_prefix(marker_path)
-
-
-def _strip_git_prefix(path: str) -> str:
-    if path.startswith("a/") or path.startswith("b/"):
-        return path[2:]
-    return path
-
-
-def _parse_diff_line(
-    line: str,
-    old_line_number: int,
-    new_line_number: int,
-) -> tuple[DiffLine | None, int, int]:
-    prefix = line[:1]
-    content = line[1:]
-
-    if prefix == "+":
-        return (
-            DiffLine(
-                kind="addition",
-                content=content,
-                old_line_number=None,
-                new_line_number=new_line_number,
-            ),
-            old_line_number,
-            new_line_number + 1,
-        )
-
-    if prefix == "-":
-        return (
-            DiffLine(
-                kind="deletion",
-                content=content,
-                old_line_number=old_line_number,
-                new_line_number=None,
-            ),
-            old_line_number + 1,
-            new_line_number,
-        )
-
-    if prefix == " ":
-        return (
-            DiffLine(
-                kind="context",
-                content=content,
-                old_line_number=old_line_number,
-                new_line_number=new_line_number,
-            ),
-            old_line_number + 1,
-            new_line_number + 1,
-        )
-
-    return None, old_line_number, new_line_number
-
-
-class _MutableHunk:
-    def __init__(self, old_start: int, old_count: int, new_start: int, new_count: int) -> None:
-        self.old_start = old_start
-        self.old_count = old_count
-        self.new_start = new_start
-        self.new_count = new_count
-        self.lines: list[DiffLine] = []
-
-    def to_diff_hunk(self) -> DiffHunk:
-        return DiffHunk(
-            old_start=self.old_start,
-            old_count=self.old_count,
-            new_start=self.new_start,
-            new_count=self.new_count,
-            lines=self.lines,
-        )
+    def _diff(self, base: str, *options: str, paths: Sequence[str] = ()) -> str:
+        return self._git.run("diff", *_STABLE_DIFF_OPTIONS, *options, base, "--", *paths)

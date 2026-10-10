@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from mr_guardian.core.lead_dashboard import (
@@ -7,8 +7,14 @@ from mr_guardian.core.lead_dashboard import (
     prepare_lead_dashboard_summary,
     prepare_lead_developer_detail,
 )
-from mr_guardian.models.history import ReviewRunCreate
-from mr_guardian.models.review import FindingCounts, LlmRuleMetric, ReviewEvaluation, RiskLevel
+from mr_guardian.models.history import ReviewRunCreate, ReviewRunRecord
+from mr_guardian.models.review import (
+    MAX_NUMBER,
+    FindingCounts,
+    LlmRuleMetric,
+    ReviewEvaluation,
+    RiskLevel,
+)
 from mr_guardian.storage import ReviewHistoryStore
 
 
@@ -49,7 +55,7 @@ def make_review_run(
     )
 
 
-def stored_runs(*runs: ReviewRunCreate) -> list:
+def stored_runs(*runs: ReviewRunCreate) -> list[ReviewRunRecord]:
     store = ReviewHistoryStore(":memory:")
     try:
         return [store.store_review_run(run) for run in runs]
@@ -72,7 +78,7 @@ def _metric(cost: float) -> LlmRuleMetric:
 
 
 def test_lead_summary_totals_estimated_cost() -> None:
-    base_time = datetime(2026, 5, 25, 10, tzinfo=timezone.utc)
+    base_time = datetime(2026, 5, 25, 10, tzinfo=UTC)
     review_runs = stored_runs(
         make_review_run(
             developer_id="Jane",
@@ -111,7 +117,7 @@ def test_lead_summary_totals_estimated_cost() -> None:
 
 
 def test_lead_summary_cost_is_none_without_priced_reviews() -> None:
-    base_time = datetime(2026, 5, 25, 10, tzinfo=timezone.utc)
+    base_time = datetime(2026, 5, 25, 10, tzinfo=UTC)
     review_runs = stored_runs(
         make_review_run(
             developer_id="Jane",
@@ -133,7 +139,7 @@ def test_lead_summary_cost_is_none_without_priced_reviews() -> None:
 
 
 def test_lead_developer_summary_totals_estimated_cost() -> None:
-    base_time = datetime(2026, 5, 25, 10, tzinfo=timezone.utc)
+    base_time = datetime(2026, 5, 25, 10, tzinfo=UTC)
     review_runs = stored_runs(
         make_review_run(
             developer_id="Jane",
@@ -229,7 +235,7 @@ def _trend_history_runs(now: datetime) -> list[ReviewRunCreate]:
 
 
 def test_lead_summary_groups_reviews_by_developer_and_ticket() -> None:
-    start = datetime(2026, 5, 20, 10, tzinfo=timezone.utc)
+    start = datetime(2026, 5, 20, 10, tzinfo=UTC)
     review_runs = stored_runs(
         make_review_run(
             developer_id="Jane",
@@ -276,18 +282,17 @@ def test_lead_summary_groups_reviews_by_developer_and_ticket() -> None:
     assert jane.average_score == 93.75
     assert jane.approved_ticket_count == 0
     assert jane.average_attempts_to_approval is None
-    assert jane.multi_attempt_ticket_count == 1
     assert jane.unlinked_review_count == 1
     assert ticket_by_key["TK-100"].review_attempt_count == 2
     assert ticket_by_key["TK-100"].latest_risk == "none"
     assert ticket_by_key["TK-100"].is_approved is False
     assert ticket_by_key["TK-100"].approved_at is None
     assert ticket_by_key["TK-100"].attempts_to_approval is None
-    assert ticket_by_key["TK-100"].assumed_deployed_at == start + timedelta(hours=1)
+    assert ticket_by_key["TK-100"].latest_review_at == start + timedelta(hours=1)
 
 
 def test_lead_summary_tracks_approved_tickets_and_attempts_to_approval() -> None:
-    start = datetime(2026, 5, 20, 10, tzinfo=timezone.utc)
+    start = datetime(2026, 5, 20, 10, tzinfo=UTC)
     review_runs = stored_runs(
         make_review_run(
             developer_id="Jane",
@@ -347,7 +352,7 @@ def test_lead_summary_tracks_approved_tickets_and_attempts_to_approval() -> None
 
 
 def test_lead_summary_sorts_developers_by_latest_review() -> None:
-    start = datetime(2026, 5, 20, 10, tzinfo=timezone.utc)
+    start = datetime(2026, 5, 20, 10, tzinfo=UTC)
     review_runs = stored_runs(
         make_review_run(
             developer_id="Older",
@@ -378,7 +383,7 @@ def test_lead_summary_sorts_developers_by_latest_review() -> None:
 
 
 def test_lead_summary_detects_repeated_rules_per_developer() -> None:
-    start = datetime(2026, 5, 20, 10, tzinfo=timezone.utc)
+    start = datetime(2026, 5, 20, 10, tzinfo=UTC)
     review_runs = stored_runs(
         make_review_run(
             developer_id="Jane",
@@ -421,7 +426,7 @@ def test_lead_summary_detects_repeated_rules_per_developer() -> None:
 
 
 def test_lead_summary_summarizes_evaluation_dimensions() -> None:
-    start = datetime(2026, 5, 20, 10, tzinfo=timezone.utc)
+    start = datetime(2026, 5, 20, 10, tzinfo=UTC)
     review_runs = stored_runs(
         make_review_run(
             developer_id="Jane",
@@ -484,8 +489,32 @@ def test_lead_summary_summarizes_evaluation_dimensions() -> None:
     assert evaluations["mr_structure"].counts.high == 1
 
 
+def test_the_sum_of_several_reviews_may_exceed_the_limit_of_one() -> None:
+    start = datetime(2026, 5, 20, 10, tzinfo=UTC)
+    huge = ReviewEvaluation(
+        evaluation="coding", risk="blocking", counts=FindingCounts(blocking=MAX_NUMBER)
+    )
+    review = make_review_run(
+        developer_id="Jane",
+        ticket_key="TK-1",
+        timestamp=start,
+        risk="blocking",
+        review_score=0,
+        evaluations=[huge],
+    )
+
+    summary = prepare_lead_dashboard_summary(
+        review_runs=stored_runs(review, review),
+        start_at=start,
+        end_at=start,
+    )
+
+    [coding] = summary.developers[0].evaluation_summaries
+    assert coding.counts.blocking == 2 * MAX_NUMBER
+
+
 def test_lead_summary_uses_insufficient_data_trend_when_needed() -> None:
-    start = datetime(2026, 5, 20, 10, tzinfo=timezone.utc)
+    start = datetime(2026, 5, 20, 10, tzinfo=UTC)
     review_runs = stored_runs(
         make_review_run(
             developer_id="Jane",
@@ -512,8 +541,28 @@ def test_lead_summary_uses_insufficient_data_trend_when_needed() -> None:
     assert summary.developers[0].trend_direction == "insufficient_data"
 
 
+def test_a_history_without_the_developer_falls_back_to_the_window() -> None:
+    now = datetime(2026, 5, 25, 10, tzinfo=UTC)
+    runs = stored_runs(
+        make_review_run(
+            developer_id="Jane", ticket_key="TK-1", timestamp=now, risk="none", review_score=90
+        )
+    )
+
+    summary = prepare_lead_dashboard_summary(
+        review_runs=runs, trend_review_runs=[], start_at=now, end_at=now
+    )
+    detail = prepare_lead_developer_detail(
+        developer_id="Jane", review_runs=runs, trend_review_runs=[], start_at=now, end_at=now
+    )
+
+    assert detail is not None
+    assert summary.developers == [detail.developer]
+    assert detail.developer.trend_direction == "insufficient_data"
+
+
 def test_lead_summary_detects_improving_trend_with_enough_data() -> None:
-    start = datetime(2026, 5, 20, 10, tzinfo=timezone.utc)
+    start = datetime(2026, 5, 20, 10, tzinfo=UTC)
     review_runs = stored_runs(
         make_review_run(
             developer_id="Jane",
@@ -555,7 +604,7 @@ def test_lead_summary_detects_improving_trend_with_enough_data() -> None:
 
 
 def test_load_lead_dashboard_summary_uses_selected_time_window(tmp_path: Path) -> None:
-    now = datetime(2026, 5, 28, 10, tzinfo=timezone.utc)
+    now = datetime(2026, 5, 28, 10, tzinfo=UTC)
     store = ReviewHistoryStore(tmp_path / "history.sqlite")
     store.store_review_run(
         make_review_run(
@@ -587,7 +636,7 @@ def test_load_lead_dashboard_summary_uses_selected_time_window(tmp_path: Path) -
 
 
 def test_prepare_lead_developer_detail_filters_to_selected_developer() -> None:
-    start = datetime(2026, 5, 20, 10, tzinfo=timezone.utc)
+    start = datetime(2026, 5, 20, 10, tzinfo=UTC)
     jane_run = make_review_run(
         developer_id="Jane",
         ticket_key="TK-100",
@@ -618,7 +667,7 @@ def test_prepare_lead_developer_detail_filters_to_selected_developer() -> None:
 
 
 def test_prepare_lead_developer_detail_returns_none_for_missing_developer() -> None:
-    start = datetime(2026, 5, 20, 10, tzinfo=timezone.utc)
+    start = datetime(2026, 5, 20, 10, tzinfo=UTC)
 
     detail = prepare_lead_developer_detail(
         developer_id="Missing",
@@ -631,7 +680,7 @@ def test_prepare_lead_developer_detail_returns_none_for_missing_developer() -> N
 
 
 def test_load_lead_developer_detail_uses_selected_time_window(tmp_path: Path) -> None:
-    now = datetime(2026, 5, 28, 10, tzinfo=timezone.utc)
+    now = datetime(2026, 5, 28, 10, tzinfo=UTC)
     store = ReviewHistoryStore(tmp_path / "history.sqlite")
     store.store_review_run(
         make_review_run(
@@ -665,7 +714,7 @@ def test_load_lead_developer_detail_uses_selected_time_window(tmp_path: Path) ->
 
 
 def test_load_lead_dashboard_summary_trend_uses_full_history(tmp_path: Path) -> None:
-    now = datetime(2026, 5, 28, 10, tzinfo=timezone.utc)
+    now = datetime(2026, 5, 28, 10, tzinfo=UTC)
     store = ReviewHistoryStore(tmp_path / "history.sqlite")
     for run in _trend_history_runs(now):
         store.store_review_run(run)
@@ -686,7 +735,7 @@ def test_load_lead_dashboard_summary_trend_uses_full_history(tmp_path: Path) -> 
 
 
 def test_load_lead_developer_detail_trend_uses_full_history(tmp_path: Path) -> None:
-    now = datetime(2026, 5, 28, 10, tzinfo=timezone.utc)
+    now = datetime(2026, 5, 28, 10, tzinfo=UTC)
     store = ReviewHistoryStore(tmp_path / "history.sqlite")
     for run in _trend_history_runs(now):
         store.store_review_run(run)
@@ -704,10 +753,3 @@ def test_load_lead_developer_detail_trend_uses_full_history(tmp_path: Path) -> N
     assert len(detail.review_runs) == 4
     # ... while the trend pill reflects the full history -> "stable".
     assert detail.developer.trend_direction == "stable"
-
-
-def test_lead_aggregation_stays_outside_streamlit() -> None:
-    app_source = Path("app/streamlit_app.py").read_text(encoding="utf-8")
-
-    assert "prepare_lead_dashboard_summary" not in app_source
-    assert "defaultdict" not in app_source

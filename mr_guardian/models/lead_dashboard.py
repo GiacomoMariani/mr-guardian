@@ -42,7 +42,6 @@ class LeadTicketAttemptSummary(BaseModel):
     review_attempt_count: int = Field(ge=0)
     first_review_at: datetime
     latest_review_at: datetime
-    assumed_deployed_at: datetime
     is_approved: bool = False
     approved_at: datetime | None = None
     attempts_to_approval: int | None = Field(default=None, ge=0)
@@ -67,7 +66,6 @@ class LeadDeveloperSummary(BaseModel):
     currency: str = "USD"
     latest_review_at: datetime
     trend_direction: TrendDirection
-    multi_attempt_ticket_count: int = Field(ge=0)
     repeated_rule_count: int = Field(ge=0)
     unlinked_review_count: int = Field(ge=0)
     tickets: list[LeadTicketAttemptSummary]

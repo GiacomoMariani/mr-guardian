@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict
 
 
 class DashboardEtaNote(BaseModel):
-    """The singleton delivery ETA note shown on the dashboard."""
+    """One delivery ETA note; the dashboard shows the newest."""
 
     model_config = ConfigDict(frozen=True)
 

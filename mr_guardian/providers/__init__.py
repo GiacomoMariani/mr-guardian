@@ -14,10 +14,10 @@ from mr_guardian.providers.local_git import (
 )
 
 __all__ = [
-    "GitProviderError",
     "GitLabRepositorySync",
     "GitLabRepositorySyncError",
     "GitLabSyncedReviewTarget",
+    "GitProviderError",
     "GitRepositoryError",
     "GitUnavailableError",
     "LocalGitProvider",

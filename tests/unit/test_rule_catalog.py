@@ -1,4 +1,4 @@
-"""Tests for the dashboard rule catalog (ticket 059)."""
+"""Tests for the dashboard rule catalog."""
 
 from pathlib import Path
 
@@ -68,10 +68,15 @@ def test_summary_counts(tmp_path: Path) -> None:
 
     summary = summarize_catalog(load_rule_catalog(tmp_path))
 
-    assert summary.total == 2
     assert summary.by_type == {"deterministic": 1, "llm": 1}
     assert summary.by_dimension == {"mr_structure": 1, "coding": 1}
     assert summary.blocking == 1
+
+
+def test_a_rule_of_high_severity_does_not_block(tmp_path: Path) -> None:
+    _write(tmp_path, "a.yml", _POLICY_A.replace("severity: blocking", "severity: high"))
+
+    assert summarize_catalog(load_rule_catalog(tmp_path)).blocking == 0
 
 
 def test_loads_real_policy_directory() -> None:
@@ -84,5 +89,4 @@ def test_loads_real_policy_directory() -> None:
     summary = summarize_catalog(catalog)
     assert summary.by_type.get("llm", 0) >= 20
     assert summary.by_type.get("deterministic", 0) >= 20
-    assert summary.total == sum(summary.by_type.values())
     assert summary.blocking >= 1

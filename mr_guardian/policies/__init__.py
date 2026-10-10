@@ -14,8 +14,8 @@ __all__ = [
     "PolicyLoadError",
     "PolicyValidationError",
     "PolicyYamlError",
-    "load_policy",
     "load_policies_from_directory",
+    "load_policy",
     "policy_paths_from_directory",
     "resolve_policy_directory",
 ]

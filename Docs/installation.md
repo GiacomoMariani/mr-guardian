@@ -1,6 +1,6 @@
 # Installation
 
-Use Python 3.10 or newer.
+Use Python 3.12 or newer.
 
 ## Install
 
@@ -12,15 +12,14 @@ them with commas (e.g. `".[dashboard,ai]"`).
 | _(none)_ | `python -m pip install -e .` | CLI runtime only |
 | `dashboard` | `python -m pip install -e ".[dashboard]"` | Streamlit dashboard |
 | `server` | `python -m pip install -e ".[server]"` | FastAPI / Uvicorn webhook + manual-review service |
-| `gitlab` | `python -m pip install -e ".[gitlab]"` | GitLab API client for posting MR review comments |
 | `ai` | `python -m pip install -e ".[ai]"` | OpenAI-backed LLM rules |
-| `dev` | `python -m pip install -e ".[dev]"` | Test, lint, and type-check tools |
+| `dev` | `python -m pip install -e ".[dev]"` | Everything above, plus test, lint, and type-check tools |
 | `all` | `python -m pip install -e ".[all]"` | Everything except `dev` tools |
 
 **Recommended for local development** (everything):
 
 ```bash
-python -m pip install -e ".[dev,dashboard,server,ai]"
+python -m pip install -c constraints.txt -e ".[dev]"
 ```
 
 The minimal install also exposes the `mr-guardian` console script:
@@ -41,7 +40,7 @@ directory shown by pip to your user `PATH`:
 ```powershell
 [Environment]::SetEnvironmentVariable(
   "Path",
-  [Environment]::GetEnvironmentVariable("Path", "User") + ";C:\Users\Jack\AppData\Roaming\Python\Python314\Scripts",
+  [Environment]::GetEnvironmentVariable("Path", "User") + ";$env:APPDATA\Python\Python314\Scripts",
   "User"
 )
 ```
@@ -51,7 +50,7 @@ Then close and reopen PowerShell.
 ## Requirements Files
 
 Editable extras are preferred while developing. For environments that use
-`pip install -r`, each extra has a matching requirements file:
+`pip install -r`, each extra has a requirements file that points to it:
 
 | Requirements file | Matches |
 |---|---|
@@ -60,11 +59,15 @@ Editable extras are preferred while developing. For environments that use
 | `requirements-dashboard.txt` | `dashboard` |
 | `requirements-server.txt` | `server` |
 | `requirements-ai.txt` | `ai` |
-| `requirements-all.txt` | `dev` + `dashboard` + `server` + `ai` |
+| `requirements-all.txt` | `dev`, which includes all extras |
 
 ```bash
 python -m pip install -r requirements-all.txt
 ```
+
+`constraints.txt` holds the exact versions the test suite passes with. The Docker image and the
+CI use it too, so a new release of a dependency cannot reach the server untested. To update:
+raise the versions, run the tests, then deploy.
 
 ## Environment Setup
 
@@ -80,6 +83,15 @@ On Windows PowerShell:
 Copy-Item .env.example .env
 ```
 
+As in Docker Compose, a space followed by `#` starts a comment, so put a value that contains it in
+quotes: `GITLAB_WEBHOOK_SECRET="my secret #1"`. Put a value that contains a `$` in single quotes:
+Compose replaces `$NAME` in all other values, MR Guardian never does. When a name appears twice,
+the last line counts, and a real environment variable wins over the file. Save the file as UTF-8.
+Only names that begin with `MR_GUARDIAN_` or `GITLAB_` are read from it; set others, such as
+`HTTPS_PROXY`, in the environment.
+
+A call to the GitLab API may take 10 seconds; `GITLAB_API_TIMEOUT_SECONDS` sets another limit.
+
 For deterministic-only review, no API key is required.
 
 For OpenAI-backed LLM rules:
@@ -87,15 +99,16 @@ For OpenAI-backed LLM rules:
 ```env
 MR_GUARDIAN_LLM_PROVIDER=openai
 MR_GUARDIAN_OPENAI_API_KEY=your_openai_api_key_here
-MR_GUARDIAN_OPENAI_MODEL=gpt-4.1-mini
+MR_GUARDIAN_OPENAI_MODEL=gpt-6-luna
 MR_GUARDIAN_LLM_SUMMARY_ENABLED=false
 MR_GUARDIAN_LLM_SUMMARY_MAX_CHARS=700
 ```
 
-If the OpenAI package is missing, LLM findings will show:
+If the OpenAI package is missing, the report lists the AI checks that did not complete, with this
+reason:
 
 ```text
-LLM rule skipped: OpenAI support requires installing mr-guardian[ai].
+OpenAI support requires installing mr-guardian[ai].
 ```
 
 Fix it with:
@@ -111,6 +124,41 @@ CLI review:
 ```bash
 python -m mr_guardian.cli.main review --base main --no-store
 ```
+
+The command exits with 0 whatever it finds. To stop a CI pipeline, add `--fail-on blocking`
+(or `high`, `warning`, `info`):
+
+| Exit code | Meaning |
+|---|---|
+| 0 | The review ran. With `--fail-on`: no deterministic rule found anything that severe. |
+| 1 | A deterministic rule that is at least as severe as `--fail-on` found something or could not run. Also: no rule could read a script, because it is not UTF-8 text or is stored in Git LFS. |
+| 2 | The review could not run, for example because of a wrong branch name or a broken policy, or its result could not be stored. |
+
+LLM rules never change the exit code: they only advise. The review covers your working tree, but
+not a new file before its first `git add`. The report then names new code, but no new scene, prefab
+or other asset. Code in a Git submodule is not reviewed.
+
+A job for GitLab CI. Its image needs Git and MR Guardian, for example installed from a
+[wheel](packaging.md):
+
+```yaml
+mr-guardian:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  variables:
+    GIT_DEPTH: "0" # the whole history, to find the commit where the branch started
+  script:
+    - git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+    - >
+      mr-guardian review --no-store --fail-on blocking
+      --base "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+      --title "$CI_MERGE_REQUEST_TITLE"
+      --description "$CI_MERGE_REQUEST_DESCRIPTION"
+```
+
+Pass the title and the description. Without them the shipped policy blocks every merge request,
+because it asks for a test plan (`MR-META-001`). GitLab cuts this description after 2,700
+characters, so keep the test plan near its top. `--description-file` reads it from a file.
 
 Stored review history:
 
@@ -167,5 +215,5 @@ Run the project checks:
 ```bash
 python -m pytest
 python -m ruff check .
-python -m mypy mr_guardian
+python -m mypy
 ```

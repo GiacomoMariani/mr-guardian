@@ -2,13 +2,16 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.api import app
 from mr_guardian.storage import ReviewHistoryStore
 
 
-def test_gitlab_webhook_runs_review_and_stores_history(tmp_path: Path, monkeypatch) -> None:
+def test_gitlab_webhook_runs_review_and_stores_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     remote_path = create_remote_with_merge_request_branches(tmp_path)
     service_repo = tmp_path / "service"
     run_git(tmp_path, "clone", str(remote_path), str(service_repo))

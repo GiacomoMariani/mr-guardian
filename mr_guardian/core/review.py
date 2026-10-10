@@ -1,95 +1,53 @@
 """Review orchestration entry points."""
 
+from collections.abc import Iterator, Sequence
 from pathlib import Path
-from time import perf_counter
+from typing import Final
 
-from pydantic import BaseModel, ConfigDict
-
-from mr_guardian.core.engine import calculate_risk, count_findings, run_review
-from mr_guardian.core.llm_pricing import estimate_cost_usd
+from mr_guardian.core.engine import run_review
+from mr_guardian.core.llm_calls import record_llm_call
+from mr_guardian.core.ticket_keys import extract_ticket_key_from_title, ticket_key_pattern
 from mr_guardian.models.policy import Policy
 from mr_guardian.models.review import (
+    NOT_CHECKED_PREFIX,
+    UNREAD_CODE,
     EngineReviewResult,
+    Finding,
     LlmReviewSummary,
-    LlmSummaryStatus,
-    summarize_review_evaluations,
 )
 from mr_guardian.models.review_input import ReviewInput
-from mr_guardian.policies import load_policy, policy_paths_from_directory, resolve_policy_directory
-from mr_guardian.providers import LocalGitProvider
+from mr_guardian.models.review_result import PolicyReviewResult, ReviewRequest, ReviewResult
+from mr_guardian.policies import (
+    PolicyLoadError,
+    load_policy,
+    policy_paths_from_directory,
+    resolve_policy_directory,
+)
+from mr_guardian.providers import LocalGitProvider, ReviewInputProvider
 from mr_guardian.rules import RuleRegistry, default_rule_registry
 from mr_guardian.summarizer_ai import (
-    DisabledLlmRuleRunner,
     LlmReviewSummaryRunner,
     LlmRuleRunner,
-    LlmSummaryRateLimitError,
     ReviewSummaryInput,
 )
+from mr_guardian.summarizer_ai.diff_text import fit_diff, shorten_list
 
+__all__ = ["PolicyReviewResult", "ReviewRequest", "ReviewResult", "review_merge_request"]
 
-class ReviewRequest(BaseModel):
-    """Inputs needed to run a merge request review."""
-
-    model_config = ConfigDict(frozen=True)
-
-    base: str
-    policy_directory: Path = Path("sources/yaml")
-    review_scope: str = "local-all-policies"
-    title: str = ""
-    description: str = ""
-
-
-class PolicyReviewResult(BaseModel):
-    """Review result for one policy file."""
-
-    model_config = ConfigDict(frozen=True)
-
-    policy_path: Path
-    policy_version: int
-    enabled_rule_count: int
-    disabled_rule_count: int
-    engine_result: EngineReviewResult
-
-
-class ReviewResult(BaseModel):
-    """Result of a merge request review."""
-
-    model_config = ConfigDict(frozen=True)
-
-    base_ref: str
-    policy_directory: Path
-    policy_results: list[PolicyReviewResult]
-    developer_id: str = "unknown"
-    review_input: ReviewInput
-    engine_result: EngineReviewResult
-    llm_summary: LlmReviewSummary | None = None
-
-    @property
-    def risk(self) -> str:
-        """Return the calculated review risk."""
-        return self.engine_result.risk
-
-    @property
-    def policy_version(self) -> int:
-        """Return the highest policy version evaluated in this review."""
-        return max(
-            (policy_result.policy_version for policy_result in self.policy_results),
-            default=0,
-        )
+MAX_NAMED_FILES: Final = 10  # in one note
 
 
 def review_merge_request(
     request: ReviewRequest,
     *,
     repo_path: str | Path = ".",
-    rule_registry: RuleRegistry | None = None,
+    provider: ReviewInputProvider | None = None,
     llm_rule_runner: LlmRuleRunner | None = None,
     llm_summary_runner: LlmReviewSummaryRunner | None = None,
     llm_summary_max_chars: int = 700,
 ) -> ReviewResult:
     """Run the local review pipeline for a merge request."""
-    requested_policy_directory = Path(request.policy_directory)
-    provider = LocalGitProvider(repo_path)
+    provider = provider or LocalGitProvider(repo_path)
     review_input = provider.collect(request.base).model_copy(
         update={
             "review_scope": request.review_scope,
@@ -97,56 +55,63 @@ def review_merge_request(
             "description": request.description,
         }
     )
-    registry = rule_registry or default_rule_registry()
-    resolved_llm_rule_runner = llm_rule_runner or DisabledLlmRuleRunner()
+    registry = default_rule_registry()
 
-    with resolve_policy_directory(requested_policy_directory) as resolved_policy_directory:
-        policy_paths = policy_paths_from_directory(resolved_policy_directory)
+    with resolve_policy_directory(request.policy_directory) as policy_directory:
+        policies = {
+            path: load_policy(path) for path in policy_paths_from_directory(policy_directory)
+        }
+        if not policies:
+            msg = f"No YAML policy files found in '{request.policy_directory}'."
+            raise PolicyLoadError(msg)
         policy_results = [
             _review_policy(
                 policy_path=policy_path,
+                policy=policy,
                 review_input=review_input,
                 rule_registry=registry,
-                llm_rule_runner=resolved_llm_rule_runner,
-                repo_root=provider.repo_path,
+                llm_rule_runner=llm_rule_runner,
+                repo_root=review_input.repo_root or Path(repo_path),
             )
-            for policy_path in policy_paths
+            for policy_path, policy in policies.items()
         ]
-    engine_result = _combine_engine_results(
-        [policy_result.engine_result for policy_result in policy_results]
-    )
-
     result = ReviewResult(
         base_ref=request.base,
-        policy_directory=resolved_policy_directory,
+        policy_directory=request.policy_directory,
         policy_results=policy_results,
         developer_id=provider.developer_id(),
         review_input=review_input,
-        engine_result=engine_result,
+        engine_result=_combine_engine_results(
+            [policy_result.engine_result for policy_result in policy_results], review_input
+        ),
+        ticket_key=extract_ticket_key_from_title(
+            request.title,
+            ticket_key_pattern(rule for policy in policies.values() for rule in policy.rules),
+        ),
     )
-    if llm_summary_runner is None:
-        return result
-    return _with_llm_summary(
-        result,
-        llm_summary_runner=llm_summary_runner,
-        max_chars=llm_summary_max_chars,
-    )
+    if llm_summary_runner is not None:
+        result = _with_llm_summary(
+            result,
+            llm_summary_runner=llm_summary_runner,
+            max_chars=llm_summary_max_chars,
+        )
+    return _with_ai_blind_spot(result)
 
 
 def _review_policy(
     *,
     policy_path: Path,
+    policy: Policy,
     review_input: ReviewInput,
     rule_registry: RuleRegistry,
-    llm_rule_runner: LlmRuleRunner,
-    repo_root: Path | None = None,
+    llm_rule_runner: LlmRuleRunner | None,
+    repo_root: Path,
 ) -> PolicyReviewResult:
-    policy = load_policy(policy_path)
     return PolicyReviewResult(
         policy_path=policy_path,
         policy_version=policy.version,
-        enabled_rule_count=_enabled_rule_count(policy),
-        disabled_rule_count=_disabled_rule_count(policy),
+        enabled_rule_count=sum(rule.enabled for rule in policy.rules),
+        disabled_rule_count=sum(not rule.enabled for rule in policy.rules),
         engine_result=run_review(
             policy=policy,
             review_input=review_input,
@@ -157,15 +122,76 @@ def _review_policy(
     )
 
 
-def _combine_engine_results(results: list[EngineReviewResult]) -> EngineReviewResult:
+def _combine_engine_results(
+    results: list[EngineReviewResult], review_input: ReviewInput
+) -> EngineReviewResult:
     findings = [finding for result in results for finding in result.findings]
-    counts = count_findings(findings)
-    return EngineReviewResult(
-        risk=calculate_risk(counts),
-        findings=findings,
-        counts=counts,
+    return EngineReviewResult.from_findings(
+        findings=[*findings, *_blind_spots(review_input)],
         llm_metrics=[metric for result in results for metric in result.llm_metrics],
-        evaluations=summarize_review_evaluations(findings),
+    )
+
+
+def _blind_spots(review_input: ReviewInput) -> Iterator[Finding]:
+    """Name what no rule could see, so that silence is not read as approval.
+
+    A cause that several files share is one finding, not one for each file.
+    """
+    files = review_input.changed_files
+    if not review_input.branch_point_found:
+        yield _note(
+            "BRANCH-POINT",
+            "where this branch started. The checkout does not have that commit, so the review "
+            "also contains what others changed. Fetch more history.",
+        )
+    if unread := [file.path for file in files if file.is_unread_code]:
+        yield _note(
+            UNREAD_CODE,
+            "code that no rule could read, because it is not saved as UTF-8 text or is stored in "
+            f"Git LFS: {_names(unread)}",
+        )
+    if review_input.not_added:
+        yield _note(
+            "NOT-ADDED",
+            f"new code that is not added to Git yet (git add): {_names(review_input.not_added)}",
+        )
+
+
+def _with_ai_blind_spot(result: ReviewResult) -> ReviewResult:
+    """Name the files that the AI did not read completely, if it has answered at all."""
+    engine_result = result.engine_result
+    answers = [metric.status for metric in engine_result.llm_metrics]
+    if result.llm_summary is not None:
+        answers.append(result.llm_summary.status)
+    if "succeeded" not in answers:
+        return result
+    files = result.review_input.changed_files
+    gone = {file.path for file in files if file.status == "deleted"}
+    cut = [path for path in fit_diff(files).incomplete if path not in gone]
+    if not cut:
+        return result
+    note = _note(
+        "AI-PARTLY-READ",
+        "the whole change by the AI, because it is too large. Not or only partly read: "
+        f"{_names(cut)}",
+    )
+    with_note = EngineReviewResult.from_findings(
+        [*engine_result.findings, note], engine_result.llm_metrics
+    )
+    return result.model_copy(update={"engine_result": with_note})
+
+
+def _names(paths: Sequence[Path]) -> str:
+    return ", ".join(shorten_list([path.as_posix() for path in paths], MAX_NAMED_FILES))
+
+
+def _note(rule_id: str, what: str) -> Finding:
+    return Finding(
+        rule_id=rule_id,
+        severity="info",
+        message=NOT_CHECKED_PREFIX + what,
+        source="review",
+        rule_type="deterministic",
     )
 
 
@@ -175,84 +201,23 @@ def _with_llm_summary(
     llm_summary_runner: LlmReviewSummaryRunner,
     max_chars: int,
 ) -> ReviewResult:
-    started_at = perf_counter()
-    try:
-        summary_output = llm_summary_runner.summarize(
-            review=ReviewSummaryInput(
-                base_ref=result.base_ref,
-                developer_id=result.developer_id,
-                review_input=result.review_input,
-                risk=result.engine_result.risk,
-                counts=result.engine_result.counts,
-                findings=result.engine_result.findings,
-                evaluations=result.engine_result.evaluations
-                or summarize_review_evaluations(result.engine_result.findings),
-            ),
-            max_chars=max_chars,
-        )
-    except LlmSummaryRateLimitError as exc:
-        summary = _llm_summary_result(
-            status="rate_limited",
-            runner=llm_summary_runner,
-            started_at=started_at,
-            text=None,
-            error_message=str(exc),
-        )
-    except Exception as exc:
-        summary = _llm_summary_result(
-            status="failed",
-            runner=llm_summary_runner,
-            started_at=started_at,
-            text=None,
-            error_message=str(exc),
-        )
-    else:
-        summary = _llm_summary_result(
-            status="succeeded",
-            runner=llm_summary_runner,
-            started_at=started_at,
-            text=summary_output.summary,
-            score=summary_output.score,
-            error_message=None,
-        )
-    return result.model_copy(update={"llm_summary": summary})
-
-
-def _llm_summary_result(
-    *,
-    status: LlmSummaryStatus,
-    runner: LlmReviewSummaryRunner,
-    started_at: float,
-    text: str | None,
-    error_message: str | None,
-    score: int | None = None,
-) -> LlmReviewSummary:
-    usage = runner.last_token_usage
-    input_tokens = usage.input_tokens if usage is not None else None
-    output_tokens = usage.output_tokens if usage is not None else None
-    return LlmReviewSummary(
-        status=status,
-        provider=runner.provider_name,
-        model=runner.model_name,
-        duration_ms=max(0, round((perf_counter() - started_at) * 1000)),
-        text=text,
-        score=score,
-        input_tokens=input_tokens,
-        output_tokens=output_tokens,
-        total_tokens=usage.total_tokens if usage is not None else None,
-        estimated_cost_usd=estimate_cost_usd(
-            provider=runner.provider_name,
-            model=runner.model_name,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-        ),
-        error_message=error_message,
+    engine_result = result.engine_result
+    review = ReviewSummaryInput(
+        base_ref=result.base_ref,
+        review_input=result.review_input,
+        risk=engine_result.risk,
+        counts=engine_result.counts,
+        findings=engine_result.findings,
+        evaluations=engine_result.evaluations,
     )
-
-
-def _enabled_rule_count(policy: Policy) -> int:
-    return sum(1 for rule in policy.rules if rule.enabled)
-
-
-def _disabled_rule_count(policy: Policy) -> int:
-    return sum(1 for rule in policy.rules if not rule.enabled)
+    call = record_llm_call(
+        llm_summary_runner,
+        lambda: llm_summary_runner.summarize(review=review, max_chars=max_chars),
+    )
+    summary = LlmReviewSummary(
+        text=call.result.summary if call.result else None,
+        score=call.result.score if call.result else None,
+        status=call.status,
+        **dict(call.record),
+    )
+    return result.model_copy(update={"llm_summary": summary})

@@ -1,49 +1,60 @@
 """Typed review history models."""
 
-from datetime import datetime
-from typing import Any
+from datetime import date, datetime
+from typing import Annotated, Any, NamedTuple
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from mr_guardian.models.dashboard import DashboardEtaNote
+from mr_guardian.models.policy import PolicyVersion
 from mr_guardian.models.review import (
+    Count,
     Finding,
+    FindingCounts,
     LlmDeveloperProfile,
     LlmReviewSummary,
     LlmRuleMetric,
     ReviewEvaluation,
     RiskLevel,
 )
+from mr_guardian.models.timestamps import UtcDatetime
 
 __all__ = [
     "DashboardEtaNote",
+    "ReviewAttempt",
     "ReviewPolicySummary",
     "ReviewRunCreate",
     "ReviewRunRecord",
+    "StoredAttempt",
     "TriggeredRuleStat",
     "review_run_record_schema",
 ]
 
+# The key of a ticket, the number of a merge request or the ID of a commit. A blank text means
+# "none": otherwise all reviews without a ticket would count as attempts at the same one.
+Reference = Annotated[
+    str | None, AfterValidator(lambda text: text if (text or "").strip() else None)
+]
 
-class ReviewRunCreate(BaseModel):
-    """Data required to persist a review run."""
+
+class ReviewRun(BaseModel):
+    """What a review run contains before and after it is stored."""
 
     model_config = ConfigDict(frozen=True)
 
     review_scope: str
     branch_name: str
     developer_id: str = "unknown"
-    ticket_key: str | None = None
+    ticket_key: Reference = None
     is_final: bool = False
-    policy_version: int
+    policy_version: PolicyVersion
     risk: RiskLevel
-    blocking_count: int
-    high_count: int
-    warning_count: int
-    info_count: int
-    changed_file_count: int
-    changed_line_count: int
-    review_score: int | None = Field(default=None, ge=0, le=100)
+    blocking_count: Count
+    high_count: Count
+    warning_count: Count
+    info_count: Count
+    changed_file_count: Count
+    changed_line_count: Count
     currency: str = "USD"
     findings: list[Finding] = Field(default_factory=list)
     triggered_rule_ids: list[str]
@@ -53,44 +64,55 @@ class ReviewRunCreate(BaseModel):
     developer_profile: LlmDeveloperProfile | None = None
     policy_summaries: list["ReviewPolicySummary"] = Field(default_factory=list)
     generated_review_report: str
-    mr_id: str | None = None
-    commit_sha: str | None = None
-    timestamp: datetime | None = None
+    mr_id: Reference = None
+    commit_sha: Reference = None
 
 
-class ReviewRunRecord(BaseModel):
-    """A stored review run."""
+class ReviewAttempt(BaseModel):
+    """What trends and ticket counts need from a stored review: no findings and no report."""
 
     model_config = ConfigDict(frozen=True)
 
     review_id: int
-    timestamp: datetime
-    review_scope: str
-    branch_name: str
-    developer_id: str = "unknown"
-    ticket_key: str | None = None
+    timestamp: UtcDatetime
+    developer_id: str
+    ticket_key: Reference = None
     is_final: bool = False
-    policy_version: int
     risk: RiskLevel
-    blocking_count: int
-    high_count: int
-    warning_count: int
-    info_count: int
-    changed_file_count: int
-    changed_line_count: int
     review_score: int = Field(default=100, ge=0, le=100)
+
+
+class ReviewRunCreate(ReviewRun):
+    """Data required to persist a review run."""
+
+    timestamp: UtcDatetime | None = None
+    review_score: int | None = Field(default=None, ge=0, le=100)
+
+
+class ReviewRunRecord(ReviewRun, ReviewAttempt):
+    """A stored review run."""
+
+    developer_id: str = "unknown"
     estimated_cost_usd: float | None = None
-    currency: str = "USD"
-    findings: list[Finding] = Field(default_factory=list)
-    triggered_rule_ids: list[str]
-    evaluations: list[ReviewEvaluation] = Field(default_factory=list)
-    llm_metrics: list[LlmRuleMetric] = Field(default_factory=list)
-    llm_summary: LlmReviewSummary | None = None
-    developer_profile: LlmDeveloperProfile | None = None
-    policy_summaries: list["ReviewPolicySummary"] = Field(default_factory=list)
+
+    @property
+    def counts(self) -> FindingCounts:
+        """The stored count columns as the shared counts model."""
+        return FindingCounts(
+            blocking=self.blocking_count,
+            high=self.high_count,
+            warning=self.warning_count,
+            info=self.info_count,
+        )
+
+
+class StoredAttempt(NamedTuple):
+    """What tells a stored review from the other attempts at the same merge request."""
+
+    review_id: int
+    timestamp: datetime
+    commit_sha: str | None
     generated_review_report: str
-    mr_id: str | None = None
-    commit_sha: str | None = None
 
 
 class TriggeredRuleStat(BaseModel):
@@ -102,15 +124,48 @@ class TriggeredRuleStat(BaseModel):
     trigger_count: int
 
 
+class DailyActivity(BaseModel):
+    """The findings and the LLM cost of all reviews of one day (UTC)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    date: str
+    blocking_count: int
+    warning_count: int
+    estimated_cost_usd: float | None = None
+
+
+class WeeklyCost(BaseModel):
+    """What every LLM call of one week (UTC, from Monday) cost, by what it was for.
+
+    An amount is ``None`` when no call of its kind has a price.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    week_start: date
+    merge_requests_usd: float | None = None
+    weekly_reviews_usd: float | None = None
+    developer_reviews_usd: float | None = None
+    cache_savings_usd: float | None = None  # already taken off the costs
+
+    @property
+    def total_usd(self) -> float | None:
+        """Return the cost of the whole week, or ``None`` when nothing is priced."""
+        parts = (self.merge_requests_usd, self.weekly_reviews_usd, self.developer_reviews_usd)
+        known = [part for part in parts if part is not None]
+        return round(sum(known), 6) if known else None
+
+
 class ReviewPolicySummary(BaseModel):
     """A compact summary of one evaluated policy file."""
 
     model_config = ConfigDict(frozen=True)
 
     policy_path: str
-    policy_version: int
-    enabled_rule_count: int
-    disabled_rule_count: int
+    policy_version: PolicyVersion
+    enabled_rule_count: Count
+    disabled_rule_count: Count
 
 
 def review_run_record_schema() -> dict[str, Any]:
@@ -146,7 +201,9 @@ def review_run_record_schema() -> dict[str, Any]:
         "llm_summary_input_tokens",
         "llm_summary_output_tokens",
         "llm_summary_total_tokens",
+        "llm_summary_cached_input_tokens",
         "llm_summary_estimated_cost_usd",
+        "llm_summary_cache_savings_usd",
         "llm_summary_error_message",
         "developer_profile",
         "developer_profile_status",
@@ -156,7 +213,9 @@ def review_run_record_schema() -> dict[str, Any]:
         "developer_profile_input_tokens",
         "developer_profile_output_tokens",
         "developer_profile_total_tokens",
+        "developer_profile_cached_input_tokens",
         "developer_profile_estimated_cost_usd",
+        "developer_profile_cache_savings_usd",
         "developer_profile_error_message",
         "developer_profile_lookback_days",
         "generated_review_report",

@@ -5,8 +5,9 @@ review run, so a review and its component data can be fed into the history datab
 independently. This complements `POST /reviews/import`, which writes a whole review in
 one verbatim bundle.
 
-All endpoints below are admin-only when `MR_GUARDIAN_ADMIN_TOKEN` is configured (see
-[Optional Admin Token](#optional-admin-token)). The dashboard reads this data; it does
+Every endpoint below that writes is admin-only and requires `MR_GUARDIAN_ADMIN_TOKEN` (see
+[Admin Token](#admin-token)). The `GET` endpoints need no token: whoever reaches the service can
+read them, also the developer reviews with their names. The dashboard reads this data; it does
 not write it.
 
 ## Create a review run
@@ -17,7 +18,10 @@ POST /reviews
 
 Creates one `review_runs` row from a verbatim [`ReviewRunCreate`](review-history-schema.md)
 payload and returns the assigned `review_id`. Child collections may be supplied inline
-or left empty and fed afterward through the per-component endpoints below.
+or left empty and fed afterward through the per-component endpoints below. A record as the
+Python API returns it (`ReviewRunRecord`) is accepted too; its `review_id` is ignored and a
+new one is assigned. Any other field that the model does not have is refused with `400`, so a
+misspelt name cannot get lost.
 
 Request body (minimal — child collections omitted):
 
@@ -135,31 +139,64 @@ PUT /reviews/1/developer-profile
   in `llm-metrics`, and the `llm-summary` / `developer-profile` objects. The review-level
   `estimated_cost_usd` on `review_runs` is **derived** — recomputed as the sum of the stored
   per-call costs whenever any LLM component is fed — so it is not read from the `POST
-  /reviews` body. `currency` (default `USD`) is stored at the review level. These costs are
-  persisted but not shown in any UI.
+  /reviews` body. `currency` (default `USD`) is stored at the review level. The dashboard's
+  token cards, its Trends tab and the visual report show these costs. `cached_input_tokens` and `cache_savings_usd`
+  are optional next to every `estimated_cost_usd` of an LLM call.
+
+## Sync a whole history
+
+```http
+POST /admin/sync
+```
+
+Sends reviews, weekly reviews, developer reviews and ETA notes in one bundle, which is applied
+completely or not at all. The same bundle can be sent again: what the server has already is
+replaced and keeps its ID, and only the rest is added. A weekly or developer review without
+`created_at` gets the time of the request. `GET /admin/sync/schema` returns the JSON schema of the
+bundle.
+
+A merge request can have several stored reviews. Of time, commit and report text, two must be
+equal to make a review the same one; otherwise it is another attempt and gets its own row. Two
+missing commits count as equal, so attempts without a commit stay apart only if both their times
+and their report texts differ. A review without an MR number is only compared with reviews of the
+same developer on the same branch, and with another time it is always another review. One that is
+sent without a time keeps the time it has on the server.
+
+## Developer reviews
+
+`POST /developer-llm-reviews/manual` stores the AI review of one developer over two weeks.
+`GET /developer-llm-reviews?developer=<id>` lists them, `GET /developer-llm-reviews/{id}` returns
+one, and `GET /developer-llm-reviews/schema` describes the body.
+
+## Status of a webhook review
+
+`GET /webhook-jobs/{job_id}` tells how a review that a GitLab webhook started is getting on:
+`queued`, `waiting`, `running`, `succeeded` or `failed`. The job ID is in the answer to the
+webhook. The status needs no token, so it names no folder of the server. The last 200 finished
+jobs are kept, until the service restarts.
 
 ## Errors
 
 | Status | Condition |
 |---|---|
 | `400` | Invalid JSON; wrong container type (`Expected JSON array payload.` / `Expected JSON object payload.`); a body that fails model validation (`Invalid <item> structure: ...`); or a non-positive review ID (`Review ID must be a positive integer.`). |
-| `401` | Invalid admin token when `MR_GUARDIAN_ADMIN_TOKEN` is configured. |
+| `401` | Missing or invalid admin token. |
+| `503` | `MR_GUARDIAN_ADMIN_TOKEN` is not configured on the server, or the history file is locked or cannot be used. |
 | `404` | The target review ID does not exist. |
 
-## Optional Admin Token
+## Admin Token
 
-Set this value in `.env` to protect write endpoints:
+Set this value in `.env` to enable write endpoints:
 
 ```env
 MR_GUARDIAN_ADMIN_TOKEN=replace_with_a_private_admin_token
 ```
 
-When configured, requests must include:
+Requests must include:
 
 ```text
 X-MR-Guardian-Admin-Token: replace_with_a_private_admin_token
 ```
 
-If `MR_GUARDIAN_ADMIN_TOKEN` is empty, these write endpoints remain unprotected for
-local development. Do not expose an unprotected API service outside your machine or
-trusted network.
+If `MR_GUARDIAN_ADMIN_TOKEN` is empty, these write endpoints refuse every request
+with `503`.

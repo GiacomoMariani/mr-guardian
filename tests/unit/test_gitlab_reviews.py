@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from mr_guardian.core.gitlab_reviews import review_gitlab_merge_request
 from mr_guardian.core.review import PolicyReviewResult, ReviewRequest, ReviewResult
 from mr_guardian.models.gitlab import GitLabMergeRequestWebhook
@@ -12,7 +14,7 @@ from mr_guardian.summarizer_ai import DisabledLlmRuleRunner
 
 def test_gitlab_webhook_triggers_local_review_and_stores_history(
     tmp_path: Path,
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     captured_request: ReviewRequest | None = None
     sync_calls: list[str] = []
@@ -40,8 +42,10 @@ def test_gitlab_webhook_triggers_local_review_and_stores_history(
                 )
             ],
             developer_id="Jane Developer",
+            ticket_key="TK-234",
             review_input=ReviewInput(
                 base_ref=request.base,
+                review_scope=request.review_scope,
                 title=request.title,
                 description=request.description,
                 changed_files=[
@@ -129,7 +133,7 @@ def test_gitlab_webhook_triggers_local_review_and_stores_history(
 
 def test_gitlab_webhook_posts_review_comment_when_configured(
     tmp_path: Path,
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     posted_comments: list[tuple[str, str, str]] = []
 
@@ -191,7 +195,7 @@ def test_gitlab_webhook_posts_review_comment_when_configured(
         review_commenter=FakeCommenter(),
     )
 
-    assert result.comment_posted is True
+    assert result.comment_error == ""
     assert posted_comments[0][0] == "42"
     assert posted_comments[0][1] == "7"
     assert "# MR Guardian Review" in posted_comments[0][2]
@@ -209,7 +213,7 @@ def finding() -> Finding:
     )
 
 
-def fake_sync(sync_calls: list[str], worktree_path: Path):
+def fake_sync(sync_calls: list[str], worktree_path: Path) -> type:
     class FakeSync:
         def __init__(
             self,

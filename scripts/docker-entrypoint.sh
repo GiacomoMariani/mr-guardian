@@ -19,16 +19,30 @@ API_PORT=8800
 DASH_PORT=8810
 
 start_combined() {
-	trap 'kill 0' SIGTERM SIGINT
+	local pids=() status=""
 	# --root-path /api tells FastAPI it's served behind Caddy's /api prefix, so
 	# Swagger (/api/docs), ReDoc (/api/redoc), and openapi.json resolve correctly.
 	python -m uvicorn app.api:app --host 127.0.0.1 --port "$API_PORT" --root-path /api &
+	pids+=("$!")
 	python -m streamlit run app/streamlit_app.py \
 		--server.port="$DASH_PORT" --server.address=127.0.0.1 \
 		--server.headless=true --browser.gatherUsageStats=false \
-		--server.enableCORS=false --server.enableXsrfProtection=false &
+		--client.showErrorDetails=none &
+	pids+=("$!")
 	caddy run --config /etc/caddy/Caddyfile --adapter caddyfile &
-	wait -n
+	pids+=("$!")
+
+	# A stop request only has to interrupt the wait below. "kill 0" here would signal
+	# this shell too and re-enter the trap until bash runs out of stack.
+	trap 'status=0' TERM INT
+	wait -n "${pids[@]}" || status="${status:-$?}"
+
+	# Whether we were stopped or one process died: stop the rest once, let uvicorn
+	# finish the review it is running, and report why we exited.
+	trap '' TERM INT
+	kill -TERM "${pids[@]}" 2>/dev/null || true
+	wait "${pids[@]}" || true
+	exit "${status:-1}" # a server that stops by itself is a failure, even with status 0
 }
 
 # Fix disk ownership and drop privileges when running as root.
@@ -48,7 +62,8 @@ case "$MODE" in
 	dashboard)
 		exec python -m streamlit run app/streamlit_app.py \
 			--server.port="${PORT:-8501}" --server.address=0.0.0.0 \
-			--server.headless=true --browser.gatherUsageStats=false
+			--server.headless=true --browser.gatherUsageStats=false \
+			--client.showErrorDetails=none
 		;;
 	*)
 		exec "$@"

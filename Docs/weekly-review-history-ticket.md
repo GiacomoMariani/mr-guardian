@@ -39,7 +39,7 @@ mirroring `recent_eta_notes` / `recent_review_runs`.
 
 ### 2. Core — loader
 Add `load_recent_weekly_llm_reviews(database_path, *, limit)` to
-[mr_guardian/core/weekly_llm_review.py](../mr_guardian/core/weekly_llm_review.py),
+`mr_guardian/core/weekly_llm_review.py` (removed later: routes and pages read the store directly),
 beside `load_latest_weekly_llm_review`.
 
 ### 3. API — read endpoints
@@ -70,7 +70,7 @@ latest reproduces today's behavior, so nothing regresses.
 ## Touch points
 
 - [mr_guardian/storage/history.py](../mr_guardian/storage/history.py) (`recent_weekly_llm_reviews`).
-- [mr_guardian/core/weekly_llm_review.py](../mr_guardian/core/weekly_llm_review.py) (loader).
+- `mr_guardian/core/weekly_llm_review.py` (loader; removed later).
 - [app/api.py](../app/api.py) (list + by-id GET routes).
 - [app/streamlit_app.py](../app/streamlit_app.py) (`_render_weekly_llm_review` + selector,
   cached recent loader).

@@ -2,15 +2,14 @@
 
 from pathlib import Path
 
-from mr_guardian.core.review import ReviewResult
 from mr_guardian.core.review_score import calculate_review_score_from_counts
-from mr_guardian.core.ticket_keys import extract_ticket_key_from_title
 from mr_guardian.models.history import (
     ReviewPolicySummary,
     ReviewRunCreate,
     ReviewRunRecord,
 )
-from mr_guardian.models.review import summarize_review_evaluations
+from mr_guardian.models.review import FindingCounts, summarize_review_evaluations
+from mr_guardian.models.review_result import ReviewResult
 from mr_guardian.storage import ReviewHistoryStore
 
 
@@ -19,23 +18,21 @@ def store_review_result(
     *,
     report: str,
     database_path: Path,
-    review_scope: str,
     mr_id: str | None = None,
-    commit_sha: str | None = None,
-    developer_id: str | None = None,
 ) -> ReviewRunRecord:
     """Store a completed review result and generated report."""
     counts = result.engine_result.counts
-    store = ReviewHistoryStore(database_path)
-    try:
-        record = store.store_review_run(
+    # A check that could not run says nothing about the code or its author.
+    evaluated = [item for item in result.engine_result.findings if not item.is_unchecked]
+    with ReviewHistoryStore(database_path) as store:
+        return store.store_review_run(
             ReviewRunCreate(
-                review_scope=review_scope,
+                review_scope=result.review_input.review_scope,
                 branch_name=result.base_ref,
-                developer_id=developer_id or result.developer_id,
-                ticket_key=extract_ticket_key_from_title(result.review_input.title),
+                developer_id=result.developer_id,
+                ticket_key=result.ticket_key,
                 mr_id=mr_id,
-                commit_sha=commit_sha,
+                commit_sha=result.commit_sha,
                 policy_version=result.policy_version,
                 risk=result.engine_result.risk,
                 blocking_count=counts.blocking,
@@ -43,12 +40,13 @@ def store_review_result(
                 warning_count=counts.warning,
                 info_count=counts.info,
                 changed_file_count=len(result.review_input.changed_files),
-                changed_line_count=changed_line_count(result),
-                review_score=calculate_review_score_from_counts(counts),
+                changed_line_count=result.review_input.changed_line_count,
+                review_score=calculate_review_score_from_counts(
+                    FindingCounts.from_findings(evaluated)
+                ),
                 findings=result.engine_result.findings,
-                triggered_rule_ids=[finding.rule_id for finding in result.engine_result.findings],
-                evaluations=result.engine_result.evaluations
-                or summarize_review_evaluations(result.engine_result.findings),
+                triggered_rule_ids=list(dict.fromkeys(item.rule_id for item in evaluated)),
+                evaluations=summarize_review_evaluations(evaluated),
                 llm_metrics=result.engine_result.llm_metrics,
                 llm_summary=result.llm_summary,
                 policy_summaries=[
@@ -63,17 +61,3 @@ def store_review_result(
                 generated_review_report=report,
             )
         )
-        return record
-    finally:
-        store.close()
-
-
-def changed_line_count(result: ReviewResult) -> int:
-    """Count added and deleted diff lines in a review result."""
-    return sum(
-        1
-        for changed_file in result.review_input.changed_files
-        for hunk in changed_file.hunks
-        for diff_line in hunk.lines
-        if diff_line.kind in {"addition", "deletion"}
-    )

@@ -25,18 +25,18 @@ If the review ID is not positive, the API returns `400`.
 
 Deleting a review removes the stored review row. Related stored data such as findings, triggered rules, policies, LLM metrics, and evaluation summaries is removed through the history storage layer.
 
-## Optional Admin Token
+## Admin Token
 
-Set this value in `.env` to protect destructive API endpoints:
+Set this value in `.env` to enable destructive API endpoints:
 
 ```env
 MR_GUARDIAN_ADMIN_TOKEN=replace_with_a_private_admin_token
 ```
 
-When configured, requests must include:
+Requests must include:
 
 ```text
 X-MR-Guardian-Admin-Token: replace_with_a_private_admin_token
 ```
 
-If `MR_GUARDIAN_ADMIN_TOKEN` is empty, deletion remains unprotected for local development. Do not expose an unprotected API service outside your machine or trusted network.
+If `MR_GUARDIAN_ADMIN_TOKEN` is empty, deletion is refused with `503`.

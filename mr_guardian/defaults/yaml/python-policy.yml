@@ -27,6 +27,8 @@ rules:
       Review the provided Python diff for unnecessary abstraction, over-engineering, or unrelated scope.
       Only report issues grounded in the diff.
     parameters:
+      match:
+        changed_files: ["**/*.py"]
       inputs:
         include_diff: true
         include_changed_files: true

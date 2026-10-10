@@ -16,6 +16,17 @@ def test_estimates_cost_for_known_model() -> None:
     assert cost == pytest.approx(2.0)
 
 
+def test_estimates_cost_for_default_model() -> None:
+    # gpt-6-luna: $0.10 / 1M input, $0.50 / 1M output.
+    cost = estimate_cost_usd(
+        provider="openai",
+        model="gpt-6-luna",
+        input_tokens=1_000_000,
+        output_tokens=1_000_000,
+    )
+    assert cost == pytest.approx(0.60)
+
+
 def test_rounds_small_costs_to_six_places() -> None:
     cost = estimate_cost_usd(
         provider="openai",

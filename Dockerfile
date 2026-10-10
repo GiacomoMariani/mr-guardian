@@ -35,7 +35,7 @@ RUN apt-get update \
     && mkdir -p /data /tmp/mr-guardian-worktrees /app/repository \
     && chown -R appuser:appuser /app /data /tmp/mr-guardian-worktrees /home/appuser
 
-COPY pyproject.toml README.md ./
+COPY pyproject.toml constraints.txt README.md ./
 COPY mr_guardian ./mr_guardian
 COPY app ./app
 COPY sources ./sources
@@ -43,7 +43,7 @@ COPY Caddyfile /etc/caddy/Caddyfile
 COPY scripts ./scripts
 
 RUN python -m pip install --upgrade pip \
-    && python -m pip install --prefer-binary --timeout 120 --retries 10 -e ".[server,ai,dashboard]" \
+    && python -m pip install --prefer-binary --timeout 120 --retries 10 -c constraints.txt -e ".[server,ai,dashboard]" \
     && chmod +x scripts/docker-entrypoint.sh
 
 # Public port for the combined deployment (Render overrides via $PORT).

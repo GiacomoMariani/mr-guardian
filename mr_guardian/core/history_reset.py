@@ -22,11 +22,8 @@ class HistoryResetResult(BaseModel):
 
 def reset_all_history(*, database_path: str | Path) -> HistoryResetResult:
     """Delete all stored data (reviews, weekly + developer reviews, ETA notes) and return counts."""
-    store = ReviewHistoryStore(database_path)
-    try:
+    with ReviewHistoryStore(database_path) as store:
         counts = store.reset_all()
-    finally:
-        store.close()
     return HistoryResetResult(
         reviews=counts["reviews"],
         weekly_reviews=counts["weekly_reviews"],

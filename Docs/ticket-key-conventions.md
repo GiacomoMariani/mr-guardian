@@ -10,16 +10,12 @@ MR Guardian uses the ticket key to connect review history to deliverables.
 
 ## Why It Matters
 
-PM dashboard views use ticket keys to show:
-
-- pass/fail status
-- blocker status
-- latest review state
-- approved or observed delivery state
-- approved date when a final review exists
+PM dashboard views use ticket keys to count how many tickets pass, pass with warnings, or
+fail in their latest review.
 
 Lead dashboard views use ticket keys to show:
 
+- approved or observed state, and the approval date when a final review exists
 - review attempts per ticket
 - attempts to approval
 - developer review trends

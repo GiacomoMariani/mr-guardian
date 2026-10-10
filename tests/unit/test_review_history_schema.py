@@ -1,4 +1,5 @@
 from mr_guardian.models.history import review_run_record_schema
+from mr_guardian.storage import ReviewHistoryStore
 
 
 def test_review_run_record_schema_includes_latest_top_level_fields() -> None:
@@ -36,3 +37,9 @@ def test_review_run_record_schema_includes_sqlite_storage_notes() -> None:
     assert "developer_profile" in schema["x-sqlite-columns"]
     assert "project_name" in schema["x-storage-notes"]
     assert "llm_summary_score" in schema["x-storage-notes"]
+
+
+def test_the_published_columns_are_the_real_ones(store: ReviewHistoryStore) -> None:
+    real = [row["name"] for row in store._connection.execute("PRAGMA table_info(review_runs)")]
+
+    assert sorted(review_run_record_schema()["x-sqlite-columns"]) == sorted(real)

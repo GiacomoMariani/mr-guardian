@@ -1,65 +1,62 @@
-"""Deterministic rule counting Unity mesh triangles from changed assets.
+"""Triangle budget for changed Wavefront ``.obj`` meshes.
 
-Ticket 055. Reads changed mesh files via the review checkout (ticket 058) and
-counts triangles directly. v1 parses Wavefront ``.obj`` (text, no dependency);
-binary formats (``.fbx``, ``.blend``, ``.dae``) are skipped until a mesh-parsing
-dependency is added.
+Binary formats (``.fbx``, ``.blend``, ``.dae``) need a mesh library and are skipped.
 """
 
-from mr_guardian.models.policy import PolicyRule
-from mr_guardian.models.review import Finding
-from mr_guardian.rules.base import RuleEvaluationContext
-from mr_guardian.rules.helpers import finding, int_parameter
+from collections.abc import Iterator
+from pathlib import Path
 
-# Parseable today. Deferred (need a mesh lib): .fbx, .blend, .dae.
-_PARSEABLE_SUFFIXES = {".obj"}
-_DEFAULT_BLOCK_TRIANGLES = 50000
+from pydantic import AliasPath, Field
+
+from mr_guardian.rules.base import (
+    ChangedFiles,
+    Limit,
+    RuleEvaluationContext,
+    RuleParameters,
+    Violation,
+    implementation,
+)
+from mr_guardian.rules.files import lfs_note, reviewable_files
 
 
-class UnityGeometryBudgetRule:
-    """Flag changed meshes whose triangle count exceeds the geometry budget."""
+class GeometryBudget(RuleParameters):
+    """The most triangles one mesh may have."""
 
-    def __init__(self, rule_id: str) -> None:
-        self._rule_id = rule_id
+    changed_files: ChangedFiles = ()
+    maximum: Limit = Field(
+        default=50_000, validation_alias=AliasPath("threshold", "block_triangles")
+    )
+    warn_at: Limit | None = Field(  # reserved by the policy file, not checked yet
+        default=None, validation_alias=AliasPath("threshold", "warn_triangles")
+    )
 
-    @property
-    def rule_id(self) -> str:
-        return self._rule_id
 
-    def evaluate(self, context: RuleEvaluationContext, rule: PolicyRule) -> list[Finding]:
-        block_triangles = (
-            int_parameter(rule, "threshold", "block_triangles") or _DEFAULT_BLOCK_TRIANGLES
-        )
-        findings: list[Finding] = []
-        for changed_file in context.review_input.changed_files:
-            if changed_file.status not in {"added", "modified", "renamed"}:
-                continue
-            if changed_file.path.suffix.lower() not in _PARSEABLE_SUFFIXES:
-                continue
-            data = context.read_changed_bytes(changed_file.path)
-            if data is None:
-                continue
-            triangles = _obj_triangle_count(data)
-            if triangles < block_triangles:
-                continue
-            findings.append(
-                finding(
-                    rule,
-                    (
-                        f"Mesh {changed_file.path.as_posix()} has ~{triangles:,} triangles, "
-                        f"over the {block_triangles:,} budget. Decimate the mesh or add LODs."
-                    ),
-                    file_path=changed_file.path,
-                )
+@implementation("unity_geometry_triangle_budget", GeometryBudget)
+def geometry_budget(context: RuleEvaluationContext, budget: GeometryBudget) -> Iterator[Violation]:
+    """Flag meshes at or above the triangle budget."""
+    pointers: list[Path] = []
+    for file in reviewable_files(context, budget.changed_files):
+        mesh = context.checkout_path(file.path) if file.path.suffix.lower() == ".obj" else None
+        if mesh is None:
+            continue
+        if context.is_lfs_pointer(file.path):
+            pointers.append(file.path)
+            continue
+        triangles = triangle_count(mesh)
+        if triangles and triangles >= budget.maximum:
+            yield Violation(
+                f"Mesh {file.path.as_posix()} has ~{triangles:,} triangles, over the "
+                f"{budget.maximum:,} budget. Decimate the mesh or add LODs.",
+                file.path,
             )
-        return findings
+    yield from lfs_note(pointers, "the triangle count")
 
 
-def _obj_triangle_count(data: bytes) -> int:
-    """Count triangles in a Wavefront .obj: each face of N vertices is N-2 triangles."""
-    triangles = 0
-    for line in data.decode("utf-8", errors="ignore").splitlines():
-        parts = line.split()
-        if len(parts) >= 4 and parts[0] == "f":
-            triangles += len(parts) - 3  # (len(parts) - 1) vertices, minus 2
-    return triangles
+def triangle_count(mesh: Path) -> int:
+    """Count triangles line by line: a face of N vertices is N - 2 triangles."""
+    with mesh.open("rb") as lines:
+        return sum(
+            max(0, len(line.split()) - 3)
+            for line in lines
+            if line.lstrip().startswith((b"f ", b"f\t"))
+        )

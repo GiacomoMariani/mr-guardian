@@ -1,6 +1,6 @@
 include README.md
 include .env.example
-include requirements*.txt
+include requirements*.txt constraints.txt
 recursive-include Docs *.md
 recursive-include sources/yaml *.yml *.yaml
 recursive-include examples *.md *.txt *.yml *.yaml

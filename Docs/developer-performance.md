@@ -8,7 +8,8 @@ Each ticket-linked MR must include a ticket key in the MR title:
 TK-234 Add inventory validation
 ```
 
-The runtime extracts only `TK-[number]` from the MR title. It does not infer
+The runtime extracts `TK-[number]` from the MR title, or whatever `title_pattern` the policy's
+ticket rule sets. It does not infer
 ticket keys from branch names, descriptions, file paths, or report text.
 
 ## Stored Fields
@@ -30,6 +31,10 @@ penalty per finding by severity, then clamp the result to `0`–`100`.
 | Warning | −5 |
 | Info | −1 |
 
+A finding that only says a check did not happen costs nothing: a rule that could not run, an
+LLM rule that was skipped, or a "Not checked" note. In a
+[manual review](manual-review-submission.md) every finding counts.
+
 ## Summary Semantics
 
 Developer summaries use stored review timestamps as MR request timestamps.
@@ -39,7 +44,6 @@ For each ticket, the summary reports:
 - total MR review requests
 - first request timestamp
 - last request timestamp
-- elapsed days between first and last request
 - approval state: `Approved` or `Observed`
 - approved timestamp, when a final review exists
 - attempts to approval, when a final review exists

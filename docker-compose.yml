@@ -16,7 +16,9 @@ services:
     command: ["api"]
     # Loads local config incl. the OpenAI key. Container paths below override the
     # relative paths in .env so the service uses in-container locations.
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false
     environment:
       MR_GUARDIAN_HISTORY_DB_PATH: /data/history.sqlite
       MR_GUARDIAN_REPO_PATH: /app/repository
@@ -49,7 +51,9 @@ services:
     image: mr-guardian:latest
     command: ["combined"]
     profiles: ["combined"]
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false
     environment:
       MR_GUARDIAN_HISTORY_DB_PATH: /data/history.sqlite
       MR_GUARDIAN_REPO_PATH: /app/repository

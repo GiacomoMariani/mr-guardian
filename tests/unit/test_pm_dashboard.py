@@ -1,12 +1,13 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
+
 from mr_guardian.core.pm_dashboard import (
-    classify_pm_ticket_status,
     load_pm_dashboard_summary,
     prepare_pm_dashboard_summary,
 )
-from mr_guardian.models.history import ReviewRunCreate
+from mr_guardian.models.history import ReviewRunCreate, ReviewRunRecord
 from mr_guardian.models.review import LlmRuleMetric, RiskLevel
 from mr_guardian.storage import ReviewHistoryStore
 
@@ -43,7 +44,7 @@ def make_review_run(
     )
 
 
-def stored_runs(*runs: ReviewRunCreate) -> list:
+def stored_runs(*runs: ReviewRunCreate) -> list[ReviewRunRecord]:
     store = ReviewHistoryStore(":memory:")
     try:
         return [store.store_review_run(run) for run in runs]
@@ -65,8 +66,40 @@ def _metric(cost: float) -> LlmRuleMetric:
     )
 
 
+NOW = datetime(2026, 5, 25, 10, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("risk", "counts"),
+    [
+        ("none", (1, 0, 0)),
+        ("info", (0, 1, 0)),
+        ("warning", (0, 1, 0)),
+        ("high", (0, 0, 1)),
+        ("blocking", (0, 0, 1)),
+    ],
+)
+def test_every_risk_belongs_to_one_status(risk: RiskLevel, counts: tuple[int, int, int]) -> None:
+    runs = stored_runs(make_review_run(ticket_key="TK-1", timestamp=NOW, risk=risk))
+
+    summary = prepare_pm_dashboard_summary(review_runs=runs, start_at=NOW, end_at=NOW)
+
+    assert (summary.pass_count, summary.pass_with_warnings_count, summary.fail_count) == counts
+
+
+def test_of_two_reviews_at_one_moment_the_one_stored_last_decides() -> None:
+    first, second = stored_runs(
+        make_review_run(ticket_key="TK-1", timestamp=NOW, risk="high"),
+        make_review_run(ticket_key="TK-1", timestamp=NOW, risk="none"),
+    )
+
+    summary = prepare_pm_dashboard_summary(review_runs=[second, first], start_at=NOW, end_at=NOW)
+
+    assert (summary.pass_count, summary.fail_count) == (1, 0)
+
+
 def test_pm_summary_totals_estimated_cost() -> None:
-    base_time = datetime(2026, 5, 25, 10, tzinfo=timezone.utc)
+    base_time = datetime(2026, 5, 25, 10, tzinfo=UTC)
     review_runs = stored_runs(
         make_review_run(
             ticket_key="TK-1",
@@ -81,6 +114,9 @@ def test_pm_summary_totals_estimated_cost() -> None:
             llm_metrics=[_metric(0.0008)],
         ),
         make_review_run(ticket_key="TK-3", timestamp=base_time, risk="none"),
+        make_review_run(
+            ticket_key=None, timestamp=base_time, risk="none", llm_metrics=[_metric(0.0002)]
+        ),
     )
 
     summary = prepare_pm_dashboard_summary(
@@ -89,13 +125,14 @@ def test_pm_summary_totals_estimated_cost() -> None:
         end_at=base_time + timedelta(days=1),
     )
 
-    assert summary.total_estimated_cost_usd == 0.0038
-    assert summary.total_tokens == 220
+    assert summary.total_ticket_count == 3
+    assert summary.total_estimated_cost_usd == 0.0040  # also of the review without a ticket
+    assert summary.total_tokens == 330
     assert summary.currency == "USD"
 
 
 def test_pm_summary_cost_is_none_without_priced_reviews() -> None:
-    base_time = datetime(2026, 5, 25, 10, tzinfo=timezone.utc)
+    base_time = datetime(2026, 5, 25, 10, tzinfo=UTC)
     review_runs = stored_runs(
         make_review_run(ticket_key="TK-1", timestamp=base_time, risk="none"),
     )
@@ -110,16 +147,8 @@ def test_pm_summary_cost_is_none_without_priced_reviews() -> None:
     assert summary.total_tokens is None
 
 
-def test_classifies_pm_ticket_status_from_latest_risk() -> None:
-    assert classify_pm_ticket_status("blocking") == "fail"
-    assert classify_pm_ticket_status("high") == "fail"
-    assert classify_pm_ticket_status("warning") == "pass_with_warnings"
-    assert classify_pm_ticket_status("info") == "pass_with_warnings"
-    assert classify_pm_ticket_status("none") == "pass"
-
-
 def test_pm_summary_groups_by_ticket_and_uses_latest_review_status() -> None:
-    base_time = datetime(2026, 5, 25, 10, tzinfo=timezone.utc)
+    base_time = datetime(2026, 5, 25, 10, tzinfo=UTC)
     review_runs = stored_runs(
         make_review_run(
             ticket_key="TK-100",
@@ -156,93 +185,15 @@ def test_pm_summary_groups_by_ticket_and_uses_latest_review_status() -> None:
         end_at=base_time + timedelta(days=2),
     )
 
-    ticket_by_key = {ticket.ticket_key: ticket for ticket in summary.tickets}
     assert summary.total_ticket_count == 3
     assert summary.pass_count == 1
     assert summary.pass_with_warnings_count == 1
     assert summary.fail_count == 1
-    assert summary.blocked_ticket_count == 1
-    assert summary.unlinked_review_count == 1
     assert summary.pass_rate == 66.67
-    assert ticket_by_key["TK-100"].status == "fail"
-    assert ticket_by_key["TK-100"].latest_risk == "high"
-    assert ticket_by_key["TK-100"].review_request_count == 2
-    assert ticket_by_key["TK-100"].assumed_deployed_at == base_time + timedelta(days=1)
-    assert ticket_by_key["TK-100"].delivery_state == "observed"
-    assert ticket_by_key["TK-100"].approved_at is None
-    assert ticket_by_key["TK-100"].blocker_reason == ("High-risk review risk from MR-META-001.")
-
-
-def test_pm_summary_marks_ticket_approved_from_final_review() -> None:
-    base_time = datetime(2026, 5, 25, 10, tzinfo=timezone.utc)
-    review_runs = stored_runs(
-        make_review_run(
-            ticket_key="TK-100",
-            timestamp=base_time,
-            risk="none",
-            is_final=True,
-        ),
-        make_review_run(
-            ticket_key="TK-100",
-            timestamp=base_time + timedelta(hours=1),
-            risk="high",
-            triggered_rule_ids=["MR-META-001"],
-        ),
-    )
-
-    summary = prepare_pm_dashboard_summary(
-        review_runs=review_runs,
-        start_at=base_time - timedelta(days=1),
-        end_at=base_time + timedelta(days=1),
-    )
-
-    ticket = summary.tickets[0]
-    assert ticket.ticket_key == "TK-100"
-    assert ticket.status == "fail"
-    assert ticket.latest_risk == "high"
-    assert ticket.delivery_state == "approved"
-    assert ticket.approved_at == base_time
-
-
-def test_pm_summary_detects_recurring_blockers_across_tickets() -> None:
-    base_time = datetime(2026, 5, 25, 10, tzinfo=timezone.utc)
-    review_runs = stored_runs(
-        make_review_run(
-            ticket_key="TK-100",
-            timestamp=base_time,
-            risk="high",
-            triggered_rule_ids=["MR-META-001"],
-        ),
-        make_review_run(
-            ticket_key="TK-200",
-            timestamp=base_time + timedelta(hours=1),
-            risk="blocking",
-            triggered_rule_ids=["MR-META-001"],
-        ),
-        make_review_run(
-            ticket_key="TK-300",
-            timestamp=base_time + timedelta(hours=2),
-            risk="warning",
-            triggered_rule_ids=["MR-META-001"],
-        ),
-    )
-
-    summary = prepare_pm_dashboard_summary(
-        review_runs=review_runs,
-        start_at=base_time - timedelta(days=1),
-        end_at=base_time + timedelta(days=1),
-    )
-
-    assert len(summary.recurring_blockers) == 1
-    blocker = summary.recurring_blockers[0]
-    assert blocker.rule_id == "MR-META-001"
-    assert blocker.affected_ticket_count == 2
-    assert blocker.review_run_count == 2
-    assert blocker.highest_severity_seen == "blocking"
 
 
 def test_load_pm_dashboard_summary_uses_selected_time_window(tmp_path: Path) -> None:
-    now = datetime(2026, 5, 28, 10, tzinfo=timezone.utc)
+    now = datetime(2026, 5, 28, 10, tzinfo=UTC)
     store = ReviewHistoryStore(tmp_path / "history.sqlite")
     store.store_review_run(
         make_review_run(
@@ -266,13 +217,5 @@ def test_load_pm_dashboard_summary_uses_selected_time_window(tmp_path: Path) -> 
         end_at=now,
     )
 
-    assert [ticket.ticket_key for ticket in summary.tickets] == ["TK-NEW"]
+    assert summary.total_ticket_count == 1
     assert summary.pass_count == 1
-
-
-def test_pm_aggregation_stays_outside_streamlit() -> None:
-    app_source = Path("app/streamlit_app.py").read_text(encoding="utf-8")
-
-    assert "classify_pm_ticket_status" not in app_source
-    assert "prepare_pm_dashboard_summary" not in app_source
-    assert "defaultdict" not in app_source
